@@ -3,12 +3,12 @@ import { useSettings } from '../../context/SettingsContext';
 import { 
   User, Shield, Calendar, FileText, Megaphone, Plus, Edit, Trash2, 
   Save, X, Search, ChevronLeft, ChevronRight, Building2, UserCheck, 
-  Image as ImageIcon, Target, CalendarDays
+  Image as ImageIcon, Target, CalendarDays, Database, DownloadCloud, 
+  UploadCloud, AlertOctagon
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { Toaster, toast } from 'sonner';
 import Swal from 'sweetalert2';
-
 
 // --- Komponen Switch Toggle Elegan ---
 const Switch = ({ checked, onChange }) => (
@@ -30,14 +30,18 @@ const Pengaturan = () => {
   const userId = currentUser.id || 1; 
   const userRole = currentUser.role?.toLowerCase() || 'guru'; 
 
-  // --- STATE DATA ---
+  // ==========================================
+  // 🗃️ SEMUA DEKLARASI STATE (Wajib di Atas)
+  // ==========================================
+  
+  // --- STATE DATA MASTER ---
   const [profile, setProfile] = useState({ username: '', nuptk: '', nama_lengkap: '', role: '' });
   const [passwords, setPasswords] = useState({ password_baru: '', konfirmasi: '' });
   const [academicYears, setAcademicYears] = useState([]);
   const [examTypes, setExamTypes] = useState([]);
   const [announcements, setAnnouncements] = useState([]);
-  const [kkms, setKkms] = useState([]); // State Data KKM
-  const [raportDates, setRaportDates] = useState([]); // State Data Tanggal Raport
+  const [kkms, setKkms] = useState([]); 
+  const [raportDates, setRaportDates] = useState([]); 
 
   // --- STATE PENGATURAN GLOBAL SEKOLAH ---
   const [globalSettings, setGlobalSettings] = useState({
@@ -58,6 +62,14 @@ const Pengaturan = () => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(5);
 
+  // --- STATE KHUSUS BACKUP / RESTORE DATABASE ---
+  const [restoreFile, setRestoreFile] = useState(null);
+  const [isProcessingDb, setIsProcessingDb] = useState(false);
+
+  // ==========================================
+  // ⚡ HOOKS & EFEK SAMPING (useEffect)
+  // ==========================================
+
   // Reset Search & Pagination saat ganti tab
   useEffect(() => {
     setSearchTerm('');
@@ -65,9 +77,9 @@ const Pengaturan = () => {
     setItemsPerPage(5);
   }, [activeTab]);
 
+  // Load Data Berdasarkan Tab Aktif
   useEffect(() => {
     fetchProfile();
-    // Fetch data master hanya jika user adalah admin
     if (userRole === 'admin') {
       if (activeTab === 'akademik') fetchAcademicYears();
       if (activeTab === 'ujian') fetchExamTypes();
@@ -85,8 +97,9 @@ const Pengaturan = () => {
     }
   }, [activeTab, userRole]);
 
+
   // ==========================================
-  // 🔄 FUNGSI FETCH (GET DATA)
+  // 🔄 FUNGSI FETCH (GET DATA DARI API)
   // ==========================================
   const fetchProfile = async () => {
     try {
@@ -145,7 +158,6 @@ const Pengaturan = () => {
   const fetchKkms = async () => {
     if (!activeYearId) return; 
     try {
-      // 👇 Kembali pakai /api/settings, TAPI wajib ada parameter tahun aktif
       const res = await api.get(`/api/settings/kkm?academic_year_id=${activeYearId}`); 
       if (res.data.success) setKkms(res.data.data);
     } catch (err) { console.error(err); }
@@ -154,15 +166,16 @@ const Pengaturan = () => {
   const fetchRaportDates = async () => {
     if (!activeYearId) return;
     try {
-      // 👇 Kembali pakai /api/settings
       const res = await api.get(`/api/settings/raport-dates?academic_year_id=${activeYearId}`); 
       if (res.data.success) setRaportDates(res.data.data);
     } catch (err) { console.error(err); }
   };
 
+
   // ==========================================
-  // 💾 HANDLER SUBMIT
+  // 💾 HANDLER SUBMIT (UPDATE / CREATE / DELETE)
   // ==========================================
+  
   const handleUpdateProfile = async (e) => {
     e.preventDefault();
     try {
@@ -217,18 +230,15 @@ const Pengaturan = () => {
       let endpoint = '';
       let payload = { ...formData }; 
 
-      // Untuk Master
       if (modalType === 'akademik') endpoint = '/api/master/academic-years';
       else if (modalType === 'ujian') endpoint = '/api/master/exam-types';
       else if (modalType === 'pengumuman') endpoint = '/api/master/announcements';
-      
-      // Untuk Settings (KKM & Raport)
       else if (modalType === 'kkm') {
-        endpoint = '/api/settings/kkm'; // 👈 Kembali ke /api/settings
+        endpoint = '/api/settings/kkm';
         payload.academic_year_id = activeYearId; 
       }
       else if (modalType === 'raport') {
-        endpoint = '/api/settings/raport-dates'; // 👈 Kembali ke /api/settings
+        endpoint = '/api/settings/raport-dates';
         payload.academic_year_id = activeYearId; 
       }
 
@@ -267,8 +277,8 @@ const Pengaturan = () => {
       if (type === 'akademik') endpoint = `/api/master/academic-years/${id}`;
       else if (type === 'ujian') endpoint = `/api/master/exam-types/${id}`;
       else if (type === 'pengumuman') endpoint = `/api/master/announcements/${id}`;
-      else if (type === 'kkm') endpoint = `/api/settings/kkm/${id}`; // 👈 Kembali ke /api/settings
-      else if (type === 'raport') endpoint = `/api/settings/raport-dates/${id}`; // 👈 Kembali ke /api/settings
+      else if (type === 'kkm') endpoint = `/api/settings/kkm/${id}`; 
+      else if (type === 'raport') endpoint = `/api/settings/raport-dates/${id}`; 
 
       const res = await api.delete(endpoint);
       if (res.data.success) {
@@ -282,8 +292,73 @@ const Pengaturan = () => {
     } catch (err) { toast.error(err.response?.data?.message || 'Gagal menghapus data'); }
   };
 
+  // --- FUNGSI BACKUP (DOWNLOAD SQL) ---
+  const handleBackupDatabase = async () => {
+    try {
+      setIsProcessingDb(true);
+      toast.loading('Sedang meng-generate file backup database...', { id: 'backup' });
+      
+      const response = await api.get('/api/admin/database/backup', { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      
+      link.href = url;
+      link.setAttribute('download', `Backup_CBT_${new Date().toISOString().split('T')[0]}.sql`);
+      document.body.appendChild(link);
+      link.click();
+      
+      toast.success('Backup database berhasil diunduh!', { id: 'backup' });
+    } catch (error) {
+      toast.error('Gagal melakukan backup database.', { id: 'backup' });
+    } finally {
+      setIsProcessingDb(false);
+    }
+  };
+
+  // --- FUNGSI RESTORE (UPLOAD SQL) ---
+  const handleRestoreDatabase = async () => {
+    if (!restoreFile) return toast.warning('Pilih file backup (.sql) terlebih dahulu!');
+
+    const konfirmasi = await Swal.fire({
+      title: 'PERINGATAN KERAS!',
+      html: 'Meng-import database akan <b>MENGHAPUS & MENIMPA</b> seluruh data CBT yang ada saat ini dengan data dari file backup.<br/><br/>Apakah Anda benar-benar yakin?',
+      icon: 'error',
+      showCancelButton: true,
+      confirmButtonColor: '#ef4444',
+      cancelButtonColor: '#3b82f6',
+      confirmButtonText: 'Ya, Timpa Database!',
+      cancelButtonText: 'Batal Aman'
+    });
+
+    if (konfirmasi.isConfirmed) {
+      const formData = new FormData();
+      formData.append('file', restoreFile);
+
+      setIsProcessingDb(true);
+      toast.loading('Sedang memulihkan database, jangan tutup halaman ini...', { id: 'restore' });
+
+      try {
+        const response = await api.post('/api/admin/database/restore', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' }
+        });
+
+        if (response.data.success) {
+          Swal.fire('Berhasil!', 'Database telah berhasil dipulihkan. Sistem akan dimuat ulang.', 'success')
+          .then(() => {
+            localStorage.clear();
+            window.location.href = '/login'; 
+          });
+        }
+      } catch (error) {
+        toast.error(error.response?.data?.message || 'Gagal merestore database!', { id: 'restore' });
+      } finally {
+        setIsProcessingDb(false);
+      }
+    }
+  };
+
   // ==========================================
-  // 🎛️ KONTROL MODAL
+  // 🎛️ KONTROL MODAL UTILITY
   // ==========================================
   const openModal = (type, data = null) => {
     setModalType(type);
@@ -380,9 +455,11 @@ const Pengaturan = () => {
     { id: 'sekolah', label: 'Identitas Sekolah', icon: Building2, roles: ['admin'] },
     { id: 'akademik', label: 'Tahun Pelajaran', icon: Calendar, roles: ['admin'] },
     { id: 'ujian', label: 'Jenis Ujian', icon: FileText, roles: ['admin'] },
-    { id: 'kkm', label: 'Data KKM', icon: Target, roles: ['admin'] }, // TAB KKM
-    { id: 'raport', label: 'Jadwal Raport', icon: CalendarDays, roles: ['admin'] }, // TAB TANGGAL RAPORT
+    { id: 'kkm', label: 'Data KKM', icon: Target, roles: ['admin'] }, 
+    { id: 'raport', label: 'Jadwal Raport', icon: CalendarDays, roles: ['admin'] },
     { id: 'pengumuman', label: 'Pengumuman', icon: Megaphone, roles: ['admin'] },
+    // 🔥 TAMBAHAN TAB BARU: DATABASE (Khusus Admin)
+    { id: 'database', label: 'Backup & Restore', icon: Database, roles: ['admin'] } 
   ];
 
   const menuTabs = allTabs.filter(tab => tab.roles.includes(userRole));
@@ -398,14 +475,13 @@ const Pengaturan = () => {
             {userRole === 'admin' ? 'Kelola profil dan konfigurasi sistem sekolah.' : 'Kelola informasi profil dan keamanan akun Anda.'}
           </p>
         </div>
-        {userRole === 'admin' && ['sekolah', 'akademik', 'ujian', 'kkm', 'raport', 'pengumuman'].includes(activeTab) && (
+        {userRole === 'admin' && ['sekolah', 'akademik', 'ujian', 'kkm', 'raport', 'pengumuman', 'database'].includes(activeTab) && (
           <div className="bg-white border border-indigo-100 shadow-sm px-4 py-2 rounded-xl flex items-center gap-3">
             <div className="bg-indigo-50 p-2 rounded-lg text-indigo-600">
               <Calendar size={20} />
             </div>
             <div>
               <p className="text-xs text-slate-500 font-semibold">Tahun Ajaran Aktif</p>
-              {/* 👇 INI YANG DIGANTI: Menggunakan {activeYear} dari context */}
               <p className="text-sm font-bold text-indigo-900">{activeYear}</p>
             </div>
           </div>
@@ -419,15 +495,21 @@ const Pengaturan = () => {
             {menuTabs.map((tab) => {
               const Icon = tab.icon;
               const isActive = activeTab === tab.id;
+              
+              // Memberikan highlight warna merah khusus untuk tab Database agar mencolok
+              const isDatabaseTab = tab.id === 'database';
+              const activeColor = isDatabaseTab ? 'bg-rose-50 border-l-rose-600 text-rose-700' : 'bg-indigo-50 border-l-indigo-800 text-indigo-800';
+              const idleColor = 'hover:bg-slate-50 text-slate-600 border-l-transparent';
+
               return (
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full text-left px-5 py-4 flex items-center gap-3 border-b border-slate-100 transition-colors ${
-                    isActive ? 'bg-indigo-50 border-l-4 border-l-indigo-800 text-indigo-800 font-semibold' : 'hover:bg-slate-50 text-slate-600'
+                  className={`w-full text-left px-5 py-4 flex items-center gap-3 border-b border-slate-100 border-l-4 transition-colors ${
+                    isActive ? `${activeColor} font-semibold` : idleColor
                   }`}
                 >
-                  <Icon size={18} className={isActive ? 'text-indigo-800' : 'text-slate-400'} />
+                  <Icon size={18} className={isActive ? (isDatabaseTab ? 'text-rose-600' : 'text-indigo-800') : 'text-slate-400'} />
                   {tab.label}
                 </button>
               );
@@ -706,12 +788,9 @@ const Pengaturan = () => {
                     {resRaport.data.length > 0 ? resRaport.data.map((r) => (
                       <tr key={r.id} className="hover:bg-slate-50 transition-colors">
                         <td className="border-0! border-b! border-slate-100! p-4 font-medium text-slate-800 uppercase">{r.tipe_ujian}</td>
-                        
-                        {/* 👇 PERBAIKAN: Mengambil nama tahun pelajaran dari state academicYears berdasarkan ID */}
                         <td className="border-0! border-b! border-slate-100! p-4 text-slate-600">
                           {academicYears.find(ay => ay.id === r.academic_year_id)?.tahun_pelajaran || 'Aktif'}
                         </td>
-                        
                         <td className="border-0! border-b! border-slate-100! p-4 text-slate-600 font-medium">
                           {new Date(r.tanggal_pembagian).toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}
                         </td>
@@ -770,6 +849,73 @@ const Pengaturan = () => {
               {renderPagination(resPengumuman.totalPages)}
             </div>
           )}
+
+          {/* 🔥 TAB BARU: BACKUP & RESTORE DATABASE (HANYA ADMIN) 🔥 */}
+          {activeTab === 'database' && userRole === 'admin' && (
+            <div className="space-y-6 animate-in fade-in duration-300">
+              <div>
+                <h2 className="text-xl font-bold text-slate-800">Pemeliharaan Database</h2>
+                <p className="text-sm text-slate-500 mt-1">Backup dan pulihkan data aplikasi CBT Anda secara utuh melalui file SQL.</p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                
+                {/* CARD BACKUP */}
+                <div className="bg-white border border-emerald-200 rounded-2xl p-6 shadow-sm relative overflow-hidden group">
+                  <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+                    <DownloadCloud size={100} className="text-emerald-600" />
+                  </div>
+                  <h3 className="text-lg font-bold text-emerald-800 flex items-center gap-2 mb-2 relative z-10">
+                    <DownloadCloud size={20} /> Export (Backup)
+                  </h3>
+                  <p className="text-sm text-slate-600 mb-6 relative z-10">
+                    Unduh seluruh data aplikasi (Siswa, Guru, Soal, Ujian, Nilai) menjadi satu file <strong>.sql</strong>. Gunakan file ini untuk berjaga-jaga atau untuk dipindahkan ke server lain.
+                  </p>
+                  <button 
+                    onClick={handleBackupDatabase}
+                    disabled={isProcessingDb}
+                    className="relative z-10 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl transition-all shadow-sm flex items-center gap-2 disabled:opacity-50"
+                  >
+                    {isProcessingDb ? 'Memproses...' : 'Download Backup (.sql)'}
+                  </button>
+                </div>
+
+                {/* CARD RESTORE */}
+                <div className="bg-white border border-rose-200 rounded-2xl p-6 shadow-sm relative overflow-hidden group">
+                  <div className="absolute top-0 right-0 p-4 opacity-10 group-hover:opacity-20 transition-opacity">
+                    <UploadCloud size={100} className="text-rose-600" />
+                  </div>
+                  <h3 className="text-lg font-bold text-rose-800 flex items-center gap-2 mb-2 relative z-10">
+                    <UploadCloud size={20} /> Import (Restore)
+                  </h3>
+                  <p className="text-sm text-slate-600 mb-4 relative z-10">
+                    Pulihkan data CBT dari file <strong>.sql</strong>. <br/>
+                    <span className="text-rose-600 font-bold flex items-center gap-1 mt-1 bg-rose-50 px-2 py-1 rounded w-fit">
+                      <AlertOctagon size={14} /> Peringatan: Data saat ini akan ditimpa!
+                    </span>
+                  </p>
+                  
+                  <div className="relative z-10 space-y-3">
+                    <input 
+                      type="file" 
+                      accept=".sql"
+                      onChange={(e) => setRestoreFile(e.target.files[0])}
+                      className="w-full text-sm text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-rose-50 file:text-rose-700 hover:file:bg-rose-100 cursor-pointer border border-slate-200 rounded-xl bg-slate-50"
+                    />
+                    <button 
+                      onClick={handleRestoreDatabase}
+                      disabled={isProcessingDb || !restoreFile}
+                      className="w-full px-5 py-2.5 bg-rose-600 hover:bg-rose-700 text-white text-sm font-bold rounded-xl transition-all shadow-sm flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      Mulai Restore Database
+                    </button>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+          )}
+
         </div>
       </div>
 
@@ -832,7 +978,6 @@ const Pengaturan = () => {
                     <label className="text-sm font-medium text-slate-700">Nilai KKM</label>
                     <input type="number" min="0" max="100" value={formData.kkm_value || ''} onChange={e => setFormData({...formData, kkm_value: e.target.value})} placeholder="Cth: 75" required className={inputClass} />
                   </div>
-                  {/* Dropdown Tahun Ajaran DIHAPUS. Nanti otomatis disisipkan saat Submit. */}
                 </>
               )}
 
@@ -849,7 +994,6 @@ const Pengaturan = () => {
                   </div>
                   <div className="space-y-1.5">
                     <label className="text-sm font-medium text-slate-700">Tanggal Pembagian Raport</label>
-                    {/* 👇 PERBAIKAN: Potong format string tanggal menjadi YYYY-MM-DD menggunakan substring(0, 10) */}
                     <input 
                       type="date" 
                       value={formData.tanggal_pembagian ? formData.tanggal_pembagian.toString().substring(0, 10) : ''} 

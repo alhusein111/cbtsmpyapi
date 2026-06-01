@@ -2,6 +2,9 @@ const { getDashboardStats } = require('../utils/statsHelper');
 const db = require('../config/db'); 
 const express = require('express');
 const router = express.Router();
+const multer = require('multer');
+
+const databaseController = require('../controllers/databaseController');
 
 // ==========================================
 // 1. IMPORT CONTROLLERS & DB
@@ -193,5 +196,15 @@ router.delete('/hasil/kelas/reset/:student_exam_id', checkRole('admin'), hasilCo
 
 router.get('/logs', checkRole('admin'), monitoringController.getAllLogs);
 router.delete('/logs/truncate', checkRole('admin'), monitoringController.truncateLogs);
+
+// ==========================================
+// 💽 RUTE SYSTEM MAINTENANCE (BACKUP & RESTORE DB)
+// ==========================================
+// Setup penyimpanan sementara untuk file SQL yang diupload
+const uploadTemp = multer({ dest: 'public/uploads/temp/' }); // Pastikan folder public/uploads/temp ada
+
+// Harus diproteksi checkRole('admin') agar guru tidak bisa akses!
+router.get('/database/backup', checkRole('admin'), databaseController.backupDatabase);
+router.post('/database/restore', checkRole('admin'), uploadTemp.single('file'), databaseController.restoreDatabase);
 
 module.exports = router;
