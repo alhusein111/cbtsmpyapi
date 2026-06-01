@@ -19,6 +19,12 @@ const loginAdmin = async (req, res) => {
             return res.status(401).json({ success: false, message: 'Password salah!' });
         }
 
+        // 🔥 TAMBAHAN LOGIKA: Update status online dan waktu aktif terakhir untuk staff
+        await db.query(
+            'UPDATE users_staff SET is_online = 1, last_active = NOW() WHERE id = ?', 
+            [user.id]
+        );
+
         const token = jwt.sign(
             { id: user.id, role: user.role }, 
             process.env.JWT_SECRET, 
@@ -125,6 +131,10 @@ const logoutProses = async (req, res) => {
                 io.emit('peserta:update', { id: userId, status: 'Belum Login' });
                 io.emit('stats:refresh'); 
             }
+        } 
+        // 🔥 TAMBAHAN LOGIKA: Set offline jika yang logout adalah Admin atau Guru
+        else if (role === 'admin' || role === 'guru') {
+            await db.query('UPDATE users_staff SET is_online = 0 WHERE id = ?', [userId]);
         }
 
         res.status(200).json({ success: true, message: 'Logout berhasil, sesi dihapus dari server.' });

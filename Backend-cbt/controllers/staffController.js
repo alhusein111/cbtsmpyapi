@@ -2,14 +2,29 @@ const db = require('../config/db');
 const bcrypt = require('bcryptjs');
 const xlsx = require('xlsx');
 
-// [READ] Ambil data staff
+// [READ] Ambil data staff (SUDAH DIPERBAIKI)
 const getStaff = async (req, res) => {
+    let connection;
     try {
-        // Tambahkan nuptk di select
-        const [staff] = await db.query('SELECT id, username, nuptk, nama_lengkap, role FROM users_staff');
+        connection = await db.getConnection();
+        
+        // Tambahkan is_online dan format last_active ke dalam select query
+        const query = `
+            SELECT 
+                id, 
+                username, 
+                nuptk, 
+                nama_lengkap, 
+                role, 
+                is_online,
+                DATE_FORMAT(last_active, '%d-%m-%Y %H:%i') AS terakhir_aktif
+            FROM users_staff
+            ORDER BY id DESC
+        `;
+        
+        const [staff] = await connection.query(query);
         res.json({ success: true, data: staff });
     } catch (error) {
-        // TANGKAP ERROR DUPLIKAT DARI MYSQL
         if (error.code === 'ER_DUP_ENTRY') {
             if (error.sqlMessage.includes('username')) {
                 return res.status(400).json({ success: false, message: 'Gagal: Username tersebut sudah digunakan. Silakan cari yang lain!' });
@@ -19,9 +34,9 @@ const getStaff = async (req, res) => {
             }
             return res.status(400).json({ success: false, message: 'Gagal: Data yang dimasukkan sudah ada (Duplikat).' });
         }
-        
-        // Error server lainnya
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        if (connection) connection.release();
     }
 };
 
@@ -139,13 +154,15 @@ const importStaffExcel = async (req, res) => {
             return [
                 row['Username'] || row.username,
                 hashedPassword,
-                finalNuptk, // 👈 Gunakan finalNuptk di sini
+                finalNuptk, 
                 row['Nama Lengkap'] || row.nama_lengkap,
                 row['Role'] || row.role || 'guru'
             ];
         });
 
-        // LOGIKA UPSERT: Jika Username sudah ada, update Nama, NUPTK, dan Role-nya
+        // LOGIKA UPSERT: 
+        // is_online dan last_active sengaja TIDAK dimasukkan agar otomatis pakai default (0 dan NULL) untuk user baru,
+        // dan tidak ter-reset untuk user lama yang sedang online.
         const query = `
             INSERT INTO users_staff (username, password, nuptk, nama_lengkap, role) 
             VALUES ?
@@ -160,8 +177,18 @@ const importStaffExcel = async (req, res) => {
         res.json({ success: true, message: `${data.length} data staff berhasil diproses!` });
     } catch (error) {
         console.error('Error Import Staff:', error);
+
+        // 🔥 TAMBAHAN: Tangkap error jika NUPTK bentrok
+        if (error.code === 'ER_DUP_ENTRY') {
+            return res.status(400).json({ 
+                success: false, 
+                message: 'Gagal import! Ada NUPTK yang bentrok/sudah dipakai oleh user lain di database.' 
+            });
+        }
+
         res.status(500).json({ success: false, message: 'Terjadi kesalahan sistem saat memproses Excel.' });
     }
 };
+
 
 module.exports = { getStaff, createStaff, updateStaff, deleteStaff, importStaffExcel };

@@ -3,7 +3,7 @@ import {
   Users, GraduationCap, Briefcase, UserMinus,
   Search, Download, Plus, Edit, Trash2, 
   Calendar, FileText, ArrowRight, Upload,
-  ChevronLeft, ChevronRight // BARU: Import icon untuk paginasi
+  ChevronLeft, ChevronRight, Radio
 } from 'lucide-react';
 import Button from '../../components/Button';
 import Modal from '../../components/Modal';
@@ -257,11 +257,19 @@ const ManajemenStaf = () => {
             <p className="text-2xl font-black text-amber-600">{staff.filter(s => s.role === 'admin' || s.role === 'kepala_sekolah').length}</p>
           </div>
         </div>
+        {/* 🔥 CARD KE-4: DIUBAH MENJADI STAF ONLINE 🔥 */}
         <div className="bg-white p-6 rounded-2xl border border-slate-200 flex items-center gap-5 shadow-sm">
-          <div className="w-12 h-12 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center"><UserMinus size={24} /></div>
+          <div className="w-12 h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center relative">
+            <Radio size={24} className="animate-pulse" />
+            {/* Indikator titik hijau kecil berkedip di sudut icon bagaikan radar */}
+            <span className="absolute top-2 right-2 w-2 h-2 bg-emerald-500 rounded-full" />
+          </div>
           <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">CUTI / NON-AKTIF</p>
-            <p className="text-2xl font-black text-rose-600">0</p>
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">STAF ONLINE</p>
+            {/* Menghitung otomatis staf yang nilai is_online bernilai 1 */}
+            <p className="text-2xl font-black text-emerald-600">
+              {staff.filter(s => s.is_online === 1).length}
+            </p>
           </div>
         </div>
       </div>
@@ -303,14 +311,18 @@ const ManajemenStaf = () => {
                 <th className="px-6 py-5">STAF</th>
                 <th className="px-6 py-5">PERAN</th>
                 <th className="px-6 py-5">STATUS</th>
+                {/* 🔥 KOLOM BARU 🔥 */}
+                <th className="px-6 py-5">TERAKHIR AKTIF</th>
                 <th className="px-6 py-5 text-right">AKSI</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {isLoading ? (
-                <tr><td colSpan="5" className="text-center py-10 text-slate-500">Memuat data...</td></tr>
+                /* 🔥 colSpan dinaikkan jadi 6 karena jumlah kolom bertambah */
+                <tr><td colSpan="6" className="text-center py-10 text-slate-500">Memuat data...</td></tr>
               ) : currentItems.length === 0 ? (
-                <tr><td colSpan="5" className="text-center py-10 text-slate-500">Belum ada data staf / tidak ditemukan.</td></tr>
+                /* 🔥 colSpan dinaikkan jadi 6 */
+                <tr><td colSpan="6" className="text-center py-10 text-slate-500">Belum ada data staf / tidak ditemukan.</td></tr>
               ) : (
                 currentItems.map((item) => (
                   <tr key={item.id} className="hover:bg-slate-50 transition-colors">
@@ -330,9 +342,31 @@ const ManajemenStaf = () => {
                       </div>
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap">{formatRole(item.role)}</td>
+                    
+                    {/* 🔥 MODIFIKASI BADGE STATUS ONLINE / OFFLINE DINAMIS 🔥 */}
                     <td className="px-6 py-4 whitespace-nowrap">
-                      <span className="bg-emerald-100/50 text-emerald-600 px-3 py-1 text-[11px] font-bold uppercase rounded-full border border-emerald-200">Aktif</span>
+                      <span className={`inline-flex items-center gap-1.5 px-3 py-1 text-[11px] font-bold uppercase rounded-full border ${
+                        item.is_online === 1
+                          ? 'bg-emerald-100/60 text-emerald-600 border-emerald-200'
+                          : 'bg-slate-100 text-slate-500 border-slate-200'
+                      }`}>
+                        {/* Efek Titik Berkedip (Pulse) Hanya Jika Online */}
+                        <span className={`w-1.5 h-1.5 rounded-full ${
+                          item.is_online === 1 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                        }`} />
+                        {item.is_online === 1 ? 'Online' : 'Offline'}
+                      </span>
                     </td>
+
+                    {/* 🔥 DATA TANGGAL & WAKTU TERAKHIR AKTIF 🔥 */}
+                    <td className="px-6 py-4 whitespace-nowrap text-xs text-slate-500 font-medium">
+                      {item.terakhir_aktif ? (
+                        item.terakhir_aktif
+                      ) : (
+                        <span className="text-slate-300 italic">Belum pernah aktif</span>
+                      )}
+                    </td>
+
                     <td className="px-6 py-4 whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
                         <button onClick={() => handleOpenEdit(item)} className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg">

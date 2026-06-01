@@ -17,6 +17,7 @@ const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
 
 const hasilController = require('../controllers/hasilController');
 
+
 // ==========================================
 // 3. RUTE SEBELUM SATPAM GLOBAL
 // ==========================================
@@ -189,5 +190,8 @@ router.get('/hasil/siswa-detail/:student_exam_id', hasilController.getDetailSisw
 
 // KUNCI UNTUK ADMIN
 router.delete('/hasil/kelas/reset/:student_exam_id', checkRole('admin'), hasilController.resetUjianSiswa);
+
+router.get('/logs', checkRole('admin'), monitoringController.getAllLogs);
+router.delete('/logs/truncate', checkRole('admin'), monitoringController.truncateLogs);
 
 module.exports = router;

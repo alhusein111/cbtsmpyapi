@@ -753,10 +753,21 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
         </div>
 
         {/* ACTIVITY LOGS */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex-1">
-          <h3 className="font-bold text-sm text-slate-800 mb-6">Log Aktivitas</h3>
-          <div className="space-y-6 max-h-125 overflow-y-auto pr-2">
-            {logs.length > 0 ? logs.map((log) => (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex-1">
+            
+            {/* 🔥 UBAH BAGIAN HEADER INI 🔥 */}
+            <div className="flex justify-between items-center mb-6">
+              <h3 className="font-bold text-sm text-slate-800">Log Aktivitas</h3>
+              <button 
+                onClick={() => navigate('/admin/logs')} // Arahkan ke rute halaman log lengkap
+                className="text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1 transition-all"
+              >
+                Lihat Semua <Eye size={13} />
+              </button>
+            </div>
+            
+            <div className="space-y-6 max-h-125 overflow-y-auto pr-2">
+              {logs.length > 0 ? logs.map((log) => (
               <div key={log.id || Math.random()} className="relative flex items-start gap-4">
                 <div className={`relative z-10 w-6 h-6 rounded-full border-2 border-white flex items-center justify-center bg-white ${
                   log.type === 'start' ? 'text-emerald-500' : 

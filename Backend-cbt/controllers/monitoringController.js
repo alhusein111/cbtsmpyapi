@@ -94,4 +94,59 @@ const getGlobalLogs = async (req, res) => {
     }
 };
 
-module.exports = { getSiswaLogs, getLivePeserta, getGlobalLogs };
+// 1. Ambil Semua Log untuk Halaman Lengkap (SUDAH DIPERBAIKI)
+const getAllLogs = async (req, res) => {
+    let connection;
+    try {
+        connection = await db.getConnection();
+        
+        // Menggunakan Alias (AS) agar sesuai dengan struktur objek frontend 
+        // dan melakukan JOIN agar nama siswanya muncul.
+        const query = `
+            SELECT 
+                el.id, 
+                CASE 
+                    WHEN el.event = 'EXAM_FINISH' THEN 'success'
+                    WHEN el.event = 'VIOLATION_BLUR' THEN 'error'
+                    WHEN el.event = 'APP_LOGIN' THEN 'start'
+                    WHEN el.event = 'APP_LOGOUT' THEN 'warning'
+                    ELSE 'info'
+                END AS type, 
+                CONCAT(IFNULL(s.nama, 'Sistem'), ' ', LOWER(el.detail)) AS text, 
+                DATE_FORMAT(el.created_at, '%Y-%m-%d %H:%i:%s') AS time 
+            FROM exam_logs el
+            LEFT JOIN users_siswa s ON el.siswa_id = s.id
+            ORDER BY el.id DESC
+            LIMIT 2000 -- Batasan aman agar server tidak jebol jika log sudah jutaan baris
+        `;
+
+        const [rows] = await connection.query(query);
+        res.json({ success: true, data: rows });
+    } catch (error) {
+        console.error("❌ Gagal Get All Logs:", error);
+        res.status(500).json({ success: false, message: 'Gagal mengambil data seluruh log.' });
+    } finally {
+        if (connection) connection.release(); // Pastikan koneksi dikembalikan ke pool
+    }
+};
+
+// 2. Eksekusi TRUNCATE TABLE (Hapus & Reset ID ke 1)
+const truncateLogs = async (req, res) => {
+    const connection = await db.getConnection();
+    try {
+        // 🔥 Perintah sakti Truncate Table
+        await connection.query('TRUNCATE TABLE exam_logs');
+        
+        res.json({ 
+            success: true, 
+            message: 'Semua data log berhasil dibersihkan dan auto-increment di-reset kembali ke 1!' 
+        });
+    } catch (error) {
+        console.error("❌ Gagal Truncate Logs:", error);
+        res.status(500).json({ success: false, message: error.message });
+    } finally {
+        connection.release();
+    }
+};
+
+module.exports = { getSiswaLogs, getLivePeserta, getGlobalLogs, getAllLogs, truncateLogs };

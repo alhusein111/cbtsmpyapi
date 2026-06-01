@@ -23,6 +23,7 @@ import CbtArena from './pages/exams/CbtArena';
 import HasilKelas from './pages/hasil/HasilKelas';
 import DaftarHasilUjian from './pages/hasil/DaftarHasilUjian';
 import DetailSiswa from './pages/hasil/DetailSiswa';
+import FullActivityLog from './pages/exams/FullActivityLog';
 
 
 const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'; 
@@ -60,6 +61,7 @@ function App() {
                 
                 {/* HANYA ADA SATU ROUTE EXAMS/LIVE SEKARANG */}
                 <Route path="exams/live" element={<LiveMonitoring socket={socket} />} />
+                <Route path="/admin/logs" element={<FullActivityLog />} />
 
                 <Route path="/hasil/ujian" element={<DaftarHasilUjian />} />
                 <Route path="/hasil/kelas/:exam_id" element={<HasilKelas />} />
