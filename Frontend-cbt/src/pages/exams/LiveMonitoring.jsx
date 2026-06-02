@@ -34,7 +34,11 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
   const [peserta, setPeserta] = useState([]);
   const [logs, setLogs] = useState([]);
 
-// --- STATE & LOGIC TRAFFIC AKTIVITAS ---
+  // --- 🔥 STATE BARU UNTUK SORTIR & SELEKSI MASSAL 🔥 ---
+  const [sortConfig, setSortConfig] = useState({ key: 'nama', direction: 'asc' });
+  const [selectedPeserta, setSelectedPeserta] = useState([]);
+
+  // --- STATE & LOGIC TRAFFIC AKTIVITAS ---
   const [trafficData, setTrafficData] = useState(Array(20).fill(0));
   const [trafficStartTime, setTrafficStartTime] = useState('');
   const lastLogIdRef = useRef(null);
@@ -124,9 +128,9 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
       }
     } catch (error) {
       console.error("❌ [REST API] Gagal mengambil data Live Monitoring:", error);
-    } finally {
+    } window.setTimeout(() => {
       setIsLoading(false);
-    }
+    }, 50);
   };
 
   // --- SOCKET LISTENERS & TRIGGER FETCH DATA ---
@@ -180,6 +184,11 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
     };
   }, [socket, selectedDate]); // Mengulang effect saat tanggal filter diubah
 
+  // 🔥 Bersihkan centang massal otomatis jika filter pencarian/kelas/tanggal berubah
+  useEffect(() => {
+    setSelectedPeserta([]);
+  }, [selectedDate]);
+
   // --- HELPER FUNCTIONS ---
   const getInitials = (name) => {
     if (!name) return 'U';
@@ -194,11 +203,11 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
     return colors[index];
   };
 
-const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
+  const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
     try {
       if (actionType === 'buka-kunci') {
         await api.post('/api/admin/exams/reset-siswa', { student_exam_id: studentExamId });
-        await fetchMonitoringData(); // 🔥 Tambahkan await
+        await fetchMonitoringData(); 
       } 
       else if (actionType === 'reset-login') {
         const konfirmasi = await Swal.fire({
@@ -212,24 +221,132 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
         });
 
         if (konfirmasi.isConfirmed) {
-          // 1. Tembak API Reset
           await api.post('/api/admin/peserta/reset-login', { id: siswaId });
-          
-          // 2. 🔥 WAJIB AWAIT: Tunggu sampai data terbaru dari server selesai ditarik
           await fetchMonitoringData(); 
-          
-          // 3. Baru munculkan notifikasi sukses
           Swal.fire('Berhasil!', 'Device siswa berhasil di-reset.', 'success');
         }
       } 
       else {
         await api.post(`/api/admin/peserta/${actionType}`, { id: siswaId });
-        await fetchMonitoringData(); // 🔥 Tambahkan await
+        await fetchMonitoringData(); 
       }
     } catch (error) {
       console.error(`❌ Gagal: ${actionType}`, error);
       Swal.fire('Gagal!', `Terjadi kesalahan saat memproses ${actionType}.`, 'error');
     }
+  };
+
+  // --- 🔥 LOGIC HANDLE AKSI MASSAL (BULK ACTION) 🔥 ---
+  const handleBulkBukaKunci = async () => {
+    const targets = selectedPeserta.filter(p => p.status === 'Terkunci' && p.student_exam_id);
+    if (targets.length === 0) {
+      Swal.fire('Info', 'Tidak ada siswa terpilih yang berstatus sedang Terkunci.', 'info');
+      return;
+    }
+
+    const konfirmasi = await Swal.fire({
+      title: `Buka Kunci Massal (${targets.length} Siswa)?`,
+      text: 'Semua siswa terpilih yang terkunci akan dibuka ujiannya agar bisa kembali melanjutkan. Lanjutkan?',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#3b82f6',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: 'Ya, Buka Kunci Massal!',
+      cancelButtonText: 'Batal'
+    });
+
+    if (konfirmasi.isConfirmed) {
+      Swal.fire({
+        title: 'Memproses...',
+        text: 'Sedang membuka kunci pengerjaan siswa',
+        allowOutsideClick: false,
+        didOpen: () => { Swal.showLoading(); }
+      });
+
+      try {
+        await Promise.all(targets.map(p => 
+          api.post('/api/admin/exams/reset-siswa', { student_exam_id: p.student_exam_id })
+        ));
+        await fetchMonitoringData();
+        setSelectedPeserta([]);
+        Swal.fire('Berhasil!', `${targets.length} akun siswa berhasil dibuka kuncinya!`, 'success');
+      } catch (error) {
+        console.error(error);
+        Swal.fire('Gagal!', 'Terjadi kesalahan saat membuka kunci massal.', 'error');
+      }
+    }
+  };
+
+  const handleBulkResetDevice = async () => {
+    const targets = selectedPeserta.filter(p => ['Login', 'Mengerjakan'].includes(p.status) && p.siswa_id);
+    if (targets.length === 0) {
+      Swal.fire('Info', 'Tidak ada siswa terpilih yang berstatus aktif Login/Mengerjakan.', 'info');
+      return;
+    }
+
+    const konfirmasi = await Swal.fire({
+      title: `Reset Device Massal (${targets.length} Siswa)?`,
+      text: 'Semua sesi perangkat siswa terpilih akan di-reset. Mereka harus melakukan login ulang. Lanjutkan?',
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#d33',
+      cancelButtonColor: '#64748b',
+      confirmButtonText: 'Ya, Reset Massal!',
+      cancelButtonText: 'Batal'
+    });
+
+    if (konfirmasi.isConfirmed) {
+      Swal.fire({
+        title: 'Memproses...',
+        text: 'Sedang me-reset session login siswa',
+        allowOutsideClick: false,
+        didOpen: () => { Swal.showLoading(); }
+      });
+
+      try {
+        await Promise.all(targets.map(p => 
+          api.post('/api/admin/peserta/reset-login', { id: p.siswa_id })
+        ));
+        await fetchMonitoringData();
+        setSelectedPeserta([]);
+        Swal.fire('Berhasil!', `${targets.length} device siswa berhasil di-reset!`, 'success');
+      } catch (error) {
+        console.error(error);
+        Swal.fire('Gagal!', 'Terjadi kesalahan saat melakukan reset device massal.', 'error');
+      }
+    }
+  };
+
+  // --- LOGIC CHECKS SELEKSI DATA ---
+  const handleSelectRow = (p) => {
+    const key = p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`;
+    setSelectedPeserta(prev => 
+      prev.some(item => (item.student_exam_id ? `exam_${item.student_exam_id}` : `siswa_${item.siswa_id}`) === key)
+        ? prev.filter(item => (item.student_exam_id ? `exam_${item.student_exam_id}` : `siswa_${item.siswa_id}`) !== key)
+        : [...prev, p]
+    );
+  };
+
+  const handleSelectAll = () => {
+    if (selectedPeserta.length === filteredData.length) {
+      setSelectedPeserta([]);
+    } else {
+      setSelectedPeserta(filteredData);
+    }
+  };
+
+  // --- LOGIC HANDLING SORTIR TABEL ---
+  const requestSort = (key) => {
+    let direction = 'asc';
+    if (sortConfig.key === key && sortConfig.direction === 'asc') {
+      direction = 'desc';
+    }
+    setSortConfig({ key, direction });
+  };
+
+  const getSortIcon = (key) => {
+    if (sortConfig.key !== key) return ' ⇅';
+    return sortConfig.direction === 'asc' ? ' ▲' : ' ▼';
   };
 
   const getStatusBadge = (status) => {
@@ -262,6 +379,12 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10); 
 
+  // Reset page & selection saat ketik pencarian / ganti kelas filter
+  useEffect(() => {
+    setCurrentPage(1);
+    setSelectedPeserta([]);
+  }, [searchTerm, kelasFilter, itemsPerPage]);
+
   const uniquePeserta = useMemo(() => {
     const map = new Map();
     peserta.forEach(p => {
@@ -278,8 +401,9 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
     return [...new Set(classes)].sort();
   }, [uniquePeserta]);
 
+  // 🔥 UPDATE: Menggabungkan Filter data + Logika Mengurutkan (Sorting Data) 🔥
   const filteredData = useMemo(() => {
-    return uniquePeserta.filter(p => {
+    let result = uniquePeserta.filter(p => {
       const nama = p.nama ? p.nama.toLowerCase() : '';
       const idSiswa = p.id ? p.id.toString().toLowerCase() : '';
       const search = searchTerm.toLowerCase();
@@ -289,17 +413,45 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
       
       return matchSearch && matchKelas;
     });
-  }, [uniquePeserta, searchTerm, kelasFilter]);
+
+    // Proses Sorting
+    if (sortConfig.key) {
+      result.sort((a, b) => {
+        let aValue, bValue;
+        
+        if (sortConfig.key === 'nama') {
+          aValue = a.nama?.toLowerCase() || '';
+          bValue = b.nama?.toLowerCase() || '';
+        } else if (sortConfig.key === 'status') {
+          aValue = a.status || '';
+          bValue = b.status || '';
+        } else if (sortConfig.key === 'progress') {
+          const totalA = a.total_soal || a.totalSoal || 1;
+          const totalB = b.total_soal || b.totalSoal || 1;
+          aValue = a.terjawab ? (a.terjawab / totalA) : 0;
+          bValue = b.terjawab ? (b.terjawab / totalB) : 0;
+        } else if (sortConfig.key === 'waktu') {
+          aValue = a.status === 'Selesai' ? (a.lama_pengerjaan || '') : (a.sisaWaktu || '');
+          bValue = b.status === 'Selesai' ? (b.lama_pengerjaan || '') : (b.sisaWaktu || '');
+        } else {
+          aValue = a[sortConfig.key] || '';
+          bValue = b[sortConfig.key] || '';
+        }
+
+        if (aValue < bValue) return sortConfig.direction === 'asc' ? -1 : 1;
+        if (aValue > bValue) return sortConfig.direction === 'asc' ? 1 : -1;
+        return 0;
+      });
+    }
+
+    return result;
+  }, [uniquePeserta, searchTerm, kelasFilter, sortConfig]);
 
   const totalPages = itemsPerPage === 'All' ? 1 : Math.ceil(filteredData.length / itemsPerPage);
   const startIndex = itemsPerPage === 'All' ? 0 : (currentPage - 1) * itemsPerPage;
   const paginatedData = itemsPerPage === 'All' 
     ? filteredData 
     : filteredData.slice(startIndex, startIndex + itemsPerPage);
-
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [searchTerm, kelasFilter, itemsPerPage]);
 
   return (
     <div className="flex flex-col lg:flex-row gap-6 animate-in fade-in duration-500">
@@ -449,7 +601,7 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
                 </select>
             )}
 
-            <div className="relative flex-1 sm:min-w-62.5">
+            <div className="relative flex-1 sm:min-w-[250px]">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
               <input 
                 type="text" 
@@ -471,6 +623,36 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
           </div>
         </div>
 
+        {/* 🔥 BANNER MENU MASSAL / BULK ACTIONS 🔥 */}
+        {selectedPeserta.length > 0 && (
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-slate-950 text-white p-4 rounded-xl shadow-lg animate-in fade-in slide-in-from-top-4 duration-300">
+            <div className="flex items-center gap-2">
+              <div className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse"></div>
+              <p className="text-sm font-medium">Terpilih: <span className="font-black text-blue-400">{selectedPeserta.length}</span> siswa</p>
+            </div>
+            <div className="flex items-center flex-wrap gap-2 w-full sm:w-auto justify-end">
+              <button 
+                onClick={handleBulkBukaKunci}
+                className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-lg transition shadow-sm"
+              >
+                <Unlock size={13} /> Buka Kunci Massal
+              </button>
+              <button 
+                onClick={handleBulkResetDevice}
+                className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-slate-700 hover:bg-slate-600 text-white border border-slate-600 rounded-lg transition shadow-sm"
+              >
+                Reset Device Massal
+              </button>
+              <button 
+                onClick={() => setSelectedPeserta([])}
+                className="text-xs text-slate-400 hover:text-white font-medium underline px-2 py-1 ml-1"
+              >
+                Batal
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* CONTENT SISWA */}
         {isLoading ? (
           <div className="py-10 text-center text-slate-500 animate-pulse font-medium bg-white rounded-xl border border-slate-200">Memuat data monitoring dari server...</div>
@@ -484,17 +666,29 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
               }
               const displayWaktu = p.status === 'Selesai' ? (p.lama_pengerjaan || 'Selesai') : (p.sisaWaktu || '-');
 
+              const isChecked = selectedPeserta.some(item => 
+                (item.student_exam_id ? `exam_${item.student_exam_id}` : `siswa_${item.siswa_id}`) === 
+                (p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`)
+              );
+
               return (
-                <div key={p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`} className={`bg-white p-5 rounded-2xl border ${p.status === 'Terkunci' ? 'border-rose-300 bg-rose-50/20' : 'border-slate-200'} shadow-sm hover:shadow-md transition-shadow flex flex-col justify-between gap-4`}>
+                <div key={p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`} className={`bg-white p-5 rounded-2xl border ${p.status === 'Terkunci' ? 'border-rose-300 bg-rose-50/20' : 'border-slate-200'} ${isChecked ? 'ring-2 ring-blue-500' : ''} shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4 relative`}>
                   
-                  {/* 🔥 PERBAIKAN STRUKTUR HEADER CARD: ANTI BENTROK & TUMPANG TINDIH 🔥 */}
+                  {/* CARD HEADER */}
                   <div className="flex justify-between items-start gap-3 min-w-0 w-full">
-                    <div className="flex gap-3 items-center min-w-0 flex-1">
-                      {/* Avatar dikunci agar tidak mengecil saat nama panjang */}
+                    <div className="flex gap-2.5 items-center min-w-0 flex-1">
+                      {/* Checkbox item di Grid View */}
+                      <input 
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() => handleSelectRow(p)}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer flex-shrink-0"
+                      />
+                      {/* Avatar */}
                       <div className={`w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center text-white font-bold text-sm shadow-inner ${getAvatarColor(p.nama)}`}>
                         {getInitials(p.nama)}
                       </div>
-                      {/* Teks nama diberikan batas min-w-0 agar bisa wrap secara rapi */}
+                      {/* Nama */}
                       <div className="min-w-0 flex-1">
                         <p className="font-bold text-slate-800 text-sm break-words line-clamp-2 leading-tight" title={p.nama}>
                           {p.nama || 'Tanpa Nama'}
@@ -502,7 +696,7 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
                         <p className="text-[10px] text-slate-400 font-mono mt-0.5">ID: {p.id || '-'}</p>
                       </div>
                     </div>
-                    {/* Badge dikunci flex-shrink-0 agar bentuknya tidak gepeng tertekan nama */}
+                    {/* Badge */}
                     <div className="flex-shrink-0 pt-0.5">
                       {getStatusBadge(p.status)}
                     </div>
@@ -564,12 +758,30 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
           <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200">
+                <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200 select-none">
                   <tr>
-                    <th className="px-6 py-4 font-semibold">Siswa</th>
-                    <th className="px-6 py-4 font-semibold">Status</th>
-                    <th className="px-6 py-4 font-semibold">Progress</th>
-                    <th className="px-6 py-4 font-semibold">Waktu / Selesai</th>
+                    {/* Header Checkbox Massal */}
+                    <th className="px-6 py-4 w-[1%]">
+                      <input 
+                        type="checkbox"
+                        checked={filteredData.length > 0 && selectedPeserta.length === filteredData.length}
+                        onChange={handleSelectAll}
+                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                      />
+                    </th>
+                    {/* Header Interaktif Sortir */}
+                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('nama')}>
+                      Siswa {getSortIcon('nama')}
+                    </th>
+                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('status')}>
+                      Status {getSortIcon('status')}
+                    </th>
+                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('progress')}>
+                      Progress {getSortIcon('progress')}
+                    </th>
+                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('waktu')}>
+                      Waktu / Selesai {getSortIcon('waktu')}
+                    </th>
                     <th className="px-6 py-4 font-semibold text-right">Aksi</th>
                   </tr>
                 </thead>
@@ -582,8 +794,22 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
                       }
                       const displayWaktu = p.status === 'Selesai' ? (p.lama_pengerjaan || 'Selesai') : (p.sisaWaktu || '-');
 
+                      const isChecked = selectedPeserta.some(item => 
+                        (item.student_exam_id ? `exam_${item.student_exam_id}` : `siswa_${item.siswa_id}`) === 
+                        (p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`)
+                      );
+
                       return (
-                      <tr key={p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`} className={`transition-colors ${p.status === 'Terkunci' ? 'bg-rose-50/20' : 'hover:bg-slate-50/50'}`}>
+                      <tr key={p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`} className={`transition-colors ${isChecked ? 'bg-blue-50/40' : p.status === 'Terkunci' ? 'bg-rose-50/20' : 'hover:bg-slate-50/50'}`}>
+                        {/* Checkbox baris tabel */}
+                        <td className="px-6 py-4 w-[1%]">
+                          <input 
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleSelectRow(p)}
+                            className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                          />
+                        </td>
                         <td className="px-6 py-4 flex items-center gap-3">
                           <div className={`w-8 h-8 rounded-full flex items-center justify-center text-white font-bold text-xs shadow-inner ${getAvatarColor(p.nama)}`}>
                             {getInitials(p.nama)}
@@ -610,28 +836,30 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
                             </div>
                           )}
                         </td>
-                        <td className="px-6 py-4 flex justify-end gap-2">
-                          {p.status === 'Selesai' && (
-                            <button onClick={() => navigate(`/hasil/siswa-detail/${p.student_exam_id || p.id}`)} className="px-3 py-1.5 text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800 rounded-lg transition-colors border border-indigo-100">
-                              Lihat Hasil
-                            </button>
-                          )}
-                          {p.status === 'Terkunci' && (
-                            <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'buka-kunci')} className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 rounded-lg shadow-sm transition-colors">
-                              <Unlock size={14} /> Buka Kunci
-                            </button>
-                          )}
-                          {['Login', 'Mengerjakan'].includes(p.status) && (
-                            <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'reset-login')} className="px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-800 hover:text-white rounded-lg transition-colors">
-                              Reset Device
-                            </button>
-                          )}
+                        <td className="px-6 py-4 text-right">
+                          <div className="flex justify-end gap-2">
+                            {p.status === 'Selesai' && (
+                              <button onClick={() => navigate(`/hasil/siswa-detail/${p.student_exam_id || p.id}`)} className="px-3 py-1.5 text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800 rounded-lg transition-colors border border-indigo-100">
+                                Lihat Hasil
+                              </button>
+                            )}
+                            {p.status === 'Terkunci' && (
+                              <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'buka-kunci')} className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 rounded-lg shadow-sm transition-colors">
+                                <Unlock size={14} /> Buka Kunci
+                              </button>
+                            )}
+                            {['Login', 'Mengerjakan'].includes(p.status) && (
+                              <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'reset-login')} className="px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-800 hover:text-white rounded-lg transition-colors">
+                                Reset Device
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                       )
                   }) : (
                     <tr>
-                      <td colSpan="5" className="px-6 py-10 text-center text-slate-500 font-medium">
+                      <td colSpan="6" className="px-6 py-10 text-center text-slate-500 font-medium">
                          {searchTerm || kelasFilter ? 'Tidak ada siswa yang sesuai dengan pencarian/filter.' : 'Tidak ada aktivitas ujian pada tanggal yang dipilih.'}
                       </td>
                     </tr>
@@ -698,8 +926,6 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
         
         {/* TRAFFIC CHART */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm relative overflow-hidden">
-          
-          {/* Efek visual garis grid tipis di latar belakang agar terlihat seperti grafik sungguhan */}
           <div className="absolute inset-x-0 top-16 bottom-14 flex flex-col justify-between px-5">
             <div className="border-t border-slate-100 w-full h-px"></div>
             <div className="border-t border-slate-100 w-full h-px"></div>
@@ -712,18 +938,12 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
             </div>
           </div>
           
-          {/* Wadah Utama Grafik */}
           <div className="flex items-end gap-2 h-32 w-full pt-4 relative z-10">
             {trafficData.map((h, i) => {
-              
-              // Perhitungan ketinggian (Landasan visual 5% agar batang kosong tetap terlihat estetik)
               const heightPercentage = Math.max((h / maxTraffic) * 100, 5); 
               
               return (
-                
                 <div key={i} className="flex-1 flex flex-col justify-end items-center group relative h-full" title={`${h} aktivitas`}>
-                  
-                  {/* Tooltip Angka kecil yang muncul saat di-hover */}
                   <div className="absolute -top-7 bg-slate-800 text-white text-[9px] px-1.5 py-0.5 rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-20 whitespace-nowrap shadow-sm">
                     {h} Aktivitas
                   </div>
@@ -731,12 +951,11 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
                   <div 
                     className={`w-full rounded-t-sm transition-all duration-300 relative z-10 ${
                       i === trafficData.length - 1 
-                        ? h > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-emerald-300' // Detik berjalan saat ini
+                        ? h > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-emerald-300' 
                         : h > 0 
-                          ? 'bg-blue-400 group-hover:bg-blue-500' // Ada aktivitas siswa
-                          : 'bg-slate-100 group-hover:bg-slate-200' // Batang kosong (Idle), HARUS TERLIHAT!
+                          ? 'bg-blue-400 group-hover:bg-blue-500' 
+                          : 'bg-slate-100 group-hover:bg-slate-200' 
                     }`} 
-                    // 🔥 Tinggi batang dalam persen akan berfungsi jika induknya (di atas) h-full
                     style={{ height: `${heightPercentage}%` }} 
                   ></div>
                 </div>
@@ -753,40 +972,38 @@ const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
         </div>
 
         {/* ACTIVITY LOGS */}
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex-1">
-            
-            {/* 🔥 UBAH BAGIAN HEADER INI 🔥 */}
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="font-bold text-sm text-slate-800">Log Aktivitas</h3>
-              <button 
-                onClick={() => navigate('/admin/logs')} // Arahkan ke rute halaman log lengkap
-                className="text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1 transition-all"
-              >
-                Lihat Semua <Eye size={13} />
-              </button>
-            </div>
-            
-            <div className="space-y-6 max-h-125 overflow-y-auto pr-2">
-              {logs.length > 0 ? logs.map((log) => (
-              <div key={log.id || Math.random()} className="relative flex items-start gap-4">
-                <div className={`relative z-10 w-6 h-6 rounded-full border-2 border-white flex items-center justify-center bg-white ${
-                  log.type === 'start' ? 'text-emerald-500' : 
-                  log.type === 'warning' ? 'text-amber-500' : 
-                  log.type === 'error' ? 'text-rose-500' : 'text-blue-500'
-                }`}>
-                  {log.type === 'start' ? <ArrowRightCircle size={14} className="bg-emerald-500 text-white rounded-full" /> : 
-                   log.type === 'warning' ? <div className="w-2.5 h-2.5 rounded bg-amber-500" /> : 
-                   log.type === 'error' ? <AlertTriangle size={12} /> : 
-                   <CheckCircle2 size={14} className="text-blue-500" />}
-                </div>
-                <div>
-                  <p className="text-xs text-slate-700 font-medium leading-relaxed">{log.text}</p>
-                  <p className="text-[10px] text-slate-400 mt-1">{log.time}</p>
-                </div>
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm flex-1">
+          <div className="flex justify-between items-center mb-6">
+            <h3 className="font-bold text-sm text-slate-800">Log Aktivitas</h3>
+            <button 
+              onClick={() => navigate('/admin/logs')} 
+              className="text-xs font-bold text-blue-600 hover:text-blue-800 hover:underline flex items-center gap-1 transition-all"
+            >
+              Lihat Semua <Eye size={13} />
+            </button>
+          </div>
+          
+          <div className="space-y-6 max-h-125 overflow-y-auto pr-2">
+            {logs.length > 0 ? logs.map((log) => (
+            <div key={log.id || Math.random()} className="relative flex items-start gap-4">
+              <div className={`relative z-10 w-6 h-6 rounded-full border-2 border-white flex items-center justify-center bg-white ${
+                log.type === 'start' ? 'text-emerald-500' : 
+                log.type === 'warning' ? 'text-amber-500' : 
+                log.type === 'error' ? 'text-rose-500' : 'text-blue-500'
+              }`}>
+                {log.type === 'start' ? <ArrowRightCircle size={14} className="bg-emerald-500 text-white rounded-full" /> : 
+                 log.type === 'warning' ? <div className="w-2.5 h-2.5 rounded bg-amber-500" /> : 
+                 log.type === 'error' ? <AlertTriangle size={12} /> : 
+                 <CheckCircle2 size={14} className="text-blue-500" />}
               </div>
-            )) : (
-              <p className="text-xs text-slate-400 text-center py-4 relative z-10 bg-white">Belum ada aktivitas terekam.</p>
-            )}
+              <div>
+                <p className="text-xs text-slate-700 font-medium leading-relaxed">{log.text}</p>
+                <p className="text-[10px] text-slate-400 mt-1">{log.time}</p>
+              </div>
+            </div>
+          )) : (
+            <p className="text-xs text-slate-400 text-center py-4 relative z-10 bg-white">Belum ada aktivitas terekam.</p>
+          )}
           </div>
         </div>
         
