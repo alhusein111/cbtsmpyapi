@@ -7,13 +7,13 @@ const { verifyToken } = require('../middlewares/authMiddleware');
 router.get('/', verifyToken, getExams);
 router.post('/', verifyToken, createExam);
 
-// 👇 PERBAIKAN DI SINI: Gunakan PUT untuk Update, DELETE untuk Hapus, dan tambahkan /:id
-router.put('/:id', verifyToken, updateExam);
-router.delete('/:id', verifyToken, deleteExam);
-
+// Rute spesifik dan nested diletakkan SEBELUM /:id
 router.get('/export/:exam_id', verifyToken, exportNilaiExcel); 
-router.get('/:id', verifyToken, getExamById);
 router.get('/:examId/questions', verifyToken, getQuestionsByExam);
 
+// Rute dengan parameter /:id diletakkan di PALING BAWAH
+router.get('/:id', verifyToken, getExamById);
+router.put('/:id', verifyToken, updateExam);
+router.delete('/:id', verifyToken, deleteExam);
 
 module.exports = router;

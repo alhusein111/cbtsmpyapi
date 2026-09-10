@@ -25,8 +25,8 @@ const getExams = async (req, res) => {
                 u.nama_lengkap AS nama_guru,
                 e.tanggal_ujian, e.waktu_mulai, e.waktu_selesai, e.durasi, e.min_work_time, e.is_active,
                 
-                -- 👇 PERBAIKAN: Hitung berdasarkan subject_id (Mata Pelajaran)
-                (SELECT COUNT(*) FROM questions WHERE questions.subject_id = e.subject_id) AS jumlah_soal
+                -- 👇 PERBAIKAN: Hitung jumlah soal murni berdasarkan exam_id (ID Ujian), bukan subject_id
+                (SELECT COUNT(*) FROM questions WHERE questions.exam_id = e.id) AS jumlah_soal
 
             FROM exams e
             JOIN academic_years ay ON e.academic_year_id = ay.id
@@ -71,7 +71,7 @@ const getExams = async (req, res) => {
     }
 };
 
-// 👇 TAMBAHAN BARU: [READ SINGLE] Mengambil satu ujian beserta info Mapel
+// [READ SINGLE] Mengambil satu ujian beserta info Mapel
 const getExamById = async (req, res) => {
     try {
         const { id } = req.params;
@@ -105,13 +105,13 @@ const createExam = async (req, res) => {
         const query = `
             INSERT INTO exams 
             (academic_year_id, exam_type_id, subject_id, kelas_peserta, guru_id, tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active) 
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) -- Ganti angka 1 terakhir jadi tanda tanya (?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) 
         `; 
 
         const values = [
             academic_year_id, exam_type_id, subject_id, kelasPesertaJSON, guru_id, 
             tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, 
-            is_active !== undefined ? is_active : 1 // Masukkan nilai is_active di sini
+            is_active !== undefined ? is_active : 1 
         ];
 
         await db.query(query, values);
@@ -173,17 +173,14 @@ const deleteExam = async (req, res) => {
             });
         }
 
-        const [examData] = await connection.query('SELECT subject_id FROM exams WHERE id = ?', [id]);
-        if (examData.length === 0) {
-            throw new Error('Data ujian tidak ditemukan.');
-        }
-        const subjectId = examData[0].subject_id;
-
+        // 👇 PERBAIKAN: Hapus soal yang terhubung HANYA dengan jadwal ujian ini (exam_id), BUKAN dihapus semua berdasarkan mapel (subject_id)
+        await connection.query('DELETE FROM questions WHERE exam_id = ?', [id]);
+        
+        // Setelah soal spesifik ujian ini dihapus, baru hapus jadwal ujiannya
         await connection.query('DELETE FROM exams WHERE id = ?', [id]);
-        await connection.query('DELETE FROM questions WHERE subject_id = ?', [subjectId]);
 
         await connection.commit();
-        res.json({ success: true, message: 'Jadwal ujian beserta bank soal mapel berhasil dihapus!' });
+        res.json({ success: true, message: 'Jadwal ujian beserta bank soal terkait berhasil dihapus!' });
     } catch (error) {
         await connection.rollback();
         res.status(500).json({ success: false, message: error.message });
@@ -232,7 +229,6 @@ const exportNilaiExcel = async (req, res) => {
     }
 };
 
-// Jangan lupa getExamById diexport di sini
 module.exports = { 
     getExams, 
     getExamById,

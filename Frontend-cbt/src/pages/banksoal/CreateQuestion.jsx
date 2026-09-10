@@ -170,6 +170,7 @@ const CreateQuestion = () => {
       setIsSaving(true);
       
       const formData = new FormData();
+      formData.append('exam_id', examId); 
       formData.append('subject_id', realSubjectId); 
       formData.append('tipe_soal', tipeSoal);
       formData.append('teks_soal', teksSoal);

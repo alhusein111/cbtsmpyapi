@@ -11,7 +11,8 @@ const tambahSoal = async (req, res) => {
         
         await connection.beginTransaction();
 
-        const { subject_id, tipe_soal, teks_soal, bobot } = req.body;
+        // Ditambahkan exam_id dari req.body
+        const { exam_id, subject_id, tipe_soal, teks_soal, bobot } = req.body;
         
         let gambarPath = null;
         if (req.files && Array.isArray(req.files)) {
@@ -23,10 +24,11 @@ const tambahSoal = async (req, res) => {
             gambarPath = `/uploads/soal/${req.file.filename}`;
         }
 
+        // Ditambahkan exam_id ke query INSERT
         const [resultSoal] = await connection.query(
-            `INSERT INTO questions (subject_id, tipe_soal, teks_soal, gambar_soal, bobot) 
-             VALUES (?, ?, ?, ?, ?)`,
-            [subject_id, tipe_soal, teks_soal, gambarPath, bobot || 1]
+            `INSERT INTO questions (exam_id, subject_id, tipe_soal, teks_soal, gambar_soal, bobot) 
+             VALUES (?, ?, ?, ?, ?, ?)`,
+            [exam_id || null, subject_id, tipe_soal, teks_soal, gambarPath, bobot || 1]
         );
         const questionId = resultSoal.insertId;
 
@@ -72,7 +74,6 @@ const tambahSoal = async (req, res) => {
                         if (fileKanan) gambarKananPath = `/uploads/soal/${fileKanan.filename}`;
                     }
 
-                    // 🔥 PERBAIKAN: Gunakan '|| null' agar jika string kosong (""), disimpan sebagai NULL di DB
                     await connection.query(
                         `INSERT INTO question_matchings (question_id, kunci_kiri, kunci_kanan, gambar_kiri, gambar_kanan) 
                         VALUES (?, ?, ?, ?, ?)`,
@@ -162,7 +163,6 @@ const updateSoal = async (req, res) => {
                         if (fileKanan) gambarKananPath = `/uploads/soal/${fileKanan.filename}`;
                     }
 
-                    // 🔥 PERBAIKAN: Gunakan '|| null' juga di sini saat update/insert ulang data matching
                     await connection.query(
                         `INSERT INTO question_matchings (question_id, kunci_kiri, kunci_kanan, gambar_kiri, gambar_kanan) 
                         VALUES (?, ?, ?, ?, ?)`,
@@ -184,12 +184,11 @@ const updateSoal = async (req, res) => {
     }
 };
 
-// [IMPORT] Import Soal Massal via Excel (DIUPDATE BIAR TERIMA examId)
 const importSoalExcel = async (req, res) => {
     if (!req.file) return res.status(400).json({ message: 'Mohon upload file Excel.' });
 
     const userId = req.user ? req.user.id : 'unknown';
-    const { examId } = req.params; // 👈 Menangkap parameter dari URL /exams/:examId/questions/import
+    const { examId } = req.params; 
     const connection = await db.getConnection();
     const filePath = req.file.path;
 
@@ -202,7 +201,6 @@ const importSoalExcel = async (req, res) => {
 
         let targetSubjectId = null;
 
-        // 1. Jika import dari halaman jadwal ujian (ada examId), otomatis cari Mapel-nya
         if (examId) {
             const [examData] = await connection.query('SELECT subject_id FROM exams WHERE id = ?', [examId]);
             if (examData.length > 0) {
@@ -212,7 +210,6 @@ const importSoalExcel = async (req, res) => {
             }
         }
 
-        // 2. Jika tidak ada examId (mungkin fitur import dari halaman lain), fallback cari mapel
         const [mapelDb] = await connection.query('SELECT id, nama_mapel FROM subjects');
         const mapMapel = {};
         mapelDb.forEach(m => {
@@ -222,8 +219,6 @@ const importSoalExcel = async (req, res) => {
         for (const row of dataSoal) {
             const namaMapelExcel = row['Mata Pelajaran'];
             
-            // 🔥 PRIORITAS: Gunakan subjectId dari Ujian (targetSubjectId). 
-            // Kalau kosong, baru cari dari kolom Excel (mapMapel)
             const subject_id = targetSubjectId ? targetSubjectId : (namaMapelExcel ? mapMapel[namaMapelExcel.toString().toUpperCase()] : null);
 
             const tipe_soal = row['Tipe Soal'] || row.tipe_soal;
@@ -233,7 +228,6 @@ const importSoalExcel = async (req, res) => {
             const kunci_jawaban = String(row['Kunci Jawaban'] || row.kunci_jawaban || '');
             const kunci_matching = row['Kunci Menjodohkan'] || row.kunci_matching;
 
-            // Skip jika mapel atau tipe soal tidak valid
             if (!subject_id || !tipe_soal) continue; 
 
             let pathGambar = null;
@@ -242,13 +236,13 @@ const importSoalExcel = async (req, res) => {
                 pathGambar = `/uploads/soal/user_${userId}/${safeImageName}`;
             }
 
+            // Ditambahkan examId ke query INSERT
             const [resSoal] = await connection.query(
-                `INSERT INTO questions (subject_id, tipe_soal, teks_soal, bobot, gambar_soal) VALUES (?, ?, ?, ?, ?)`,
-                [subject_id, tipe_soal.toUpperCase(), teks_soal, bobot, pathGambar]
+                `INSERT INTO questions (exam_id, subject_id, tipe_soal, teks_soal, bobot, gambar_soal) VALUES (?, ?, ?, ?, ?, ?)`,
+                [examId || null, subject_id, tipe_soal.toUpperCase(), teks_soal, bobot, pathGambar]
             );
             const questionId = resSoal.insertId;
             
-            // Logika untuk Pilihan Ganda (PG) atau Benar Salah (BS)
             if (['PG', 'BS'].includes(tipe_soal.toUpperCase())) {
                 const opsiData = [
                     { teks: row['Opsi A'], gambar: row['Gambar Opsi A'], abjad: 'A' },
@@ -276,7 +270,6 @@ const importSoalExcel = async (req, res) => {
                     }
                 }
             }
-            // Logika untuk Menjodohkan (MJ)
             else if (tipe_soal.toUpperCase() === 'MJ' && kunci_matching) {
                 const pairs = kunci_matching.split('|');
                 for (const pair of pairs) {
@@ -368,21 +361,16 @@ const getQuestionsByExam = async (req, res) => {
     const connection = await db.getConnection();
     try {
         const { examId } = req.params;
-        const [exams] = await connection.query('SELECT subject_id FROM exams WHERE id = ?', [examId]);
         
-        if (exams.length === 0) {
-            return res.status(404).json({ success: false, message: 'Jadwal ujian tidak ditemukan.' });
-        }
-        
-        const subjectId = exams[0].subject_id;
-        const [questions] = await connection.query('SELECT * FROM questions WHERE subject_id = ?', [subjectId]);
+        // Memanggil soal langsung berdasarkan exam_id, BUKAN subject_id
+        const [questions] = await connection.query('SELECT * FROM questions WHERE exam_id = ?', [examId]);
         
         for (let i = 0; i < questions.length; i++) {
             if (questions[i].tipe_soal === 'PG' || questions[i].tipe_soal === 'BS') {
                 const [options] = await connection.query('SELECT * FROM question_options WHERE question_id = ?', [questions[i].id]);
                 questions[i].options = options;
             } else if (questions[i].tipe_soal === 'MJ') {
-                const [matchings] = await db.query('SELECT * FROM question_matchings WHERE question_id = ?', [questions[i].id]);
+                const [matchings] = await connection.query('SELECT * FROM question_matchings WHERE question_id = ?', [questions[i].id]);
                 questions[i].matchings = matchings;
             }
         }
