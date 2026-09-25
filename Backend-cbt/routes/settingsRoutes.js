@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 
+// 1. IMPORT CONTROLLER (Tambahkan getActiveSettings & setActiveExamType)
 const { 
     getKkmSettings, 
     saveKkmSetting, 
@@ -10,12 +11,14 @@ const {
     deleteKkmSetting,
     getHomeroomTeachers, 
     saveHomeroomTeacher,
-    getGlobalSettings,       // 👈 Tambahan baru
-    saveGlobalSettings,       // 👈 Tambahan baru
+    getGlobalSettings, 
+    saveGlobalSettings, 
     getReportDates, 
     saveReportDate, 
     updateReportDate, 
-    deleteReportDate
+    deleteReportDate,
+    getActiveSettings,   // 👈 TAMBAHAN BARU
+    setActiveExamType    // 👈 TAMBAHAN BARU
 } = require('../controllers/settingsController');
 
 const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
@@ -25,8 +28,6 @@ const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
 // ==========================================
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
-        // Pastikan folder ini ADA di backend mas brow! 
-        // Kalau belum, buat folder public/uploads/logos di root folder backend.
         cb(null, 'public/uploads/logos/'); 
     },
     filename: function (req, file, cb) {
@@ -38,11 +39,17 @@ const upload = multer({ storage: storage });
 // ==========================================
 // 🏫 ROUTE PENGATURAN GLOBAL (SEKOLAH & KEPSEK)
 // ==========================================
-// HAPUS verifyToken di sini 👇 (biar bisa diakses publik/halaman login)
 router.get('/', getGlobalSettings); 
-
-// Yang POST tetap pakai verifyToken & admin
 router.post('/', verifyToken, checkRole('admin'), upload.single('logo_sekolah'), saveGlobalSettings);
+
+// ==========================================
+// 🎯 ROUTE PENGATURAN AKTIF & TIPE UJIAN (BARU)
+// ==========================================
+// Get status aktif (Tahun Ajaran & Tipe Ujian Aktif) - Dipakai untuk Default Filter Frontend
+router.get('/aktif', verifyToken, getActiveSettings);
+
+// Set Tipe Ujian Aktif (Hanya bisa dilakukan oleh Admin)
+router.put('/ujian/:id/aktif', verifyToken, checkRole('admin'), setActiveExamType);
 
 // ==========================================
 // 📊 ROUTE MASTER KKM

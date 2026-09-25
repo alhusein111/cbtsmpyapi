@@ -20,20 +20,16 @@ const getKkmSettings = async (req, res) => {
 
 // 2. CREATE & BULK UPDATE (Upsert untuk nyimpan dari form sekaligus)
 const saveKkmSetting = async (req, res) => {
-    // Tangkap data satu per satu sesuai form modal kamu
     const { grade_level, kkm_value, academic_year_id } = req.body; 
     try {
-        // Cek apakah data KKM untuk kelas dan tahun ajaran tersebut sudah ada
         const [existing] = await db.query(
             'SELECT id FROM kkm_settings WHERE grade_level = ? AND academic_year_id = ?', 
             [grade_level, academic_year_id]
         );
 
         if (existing.length > 0) {
-            // Update jika sudah ada
             await db.query('UPDATE kkm_settings SET kkm_value = ? WHERE id = ?', [kkm_value, existing[0].id]);
         } else {
-            // Insert jika belum ada
             await db.query('INSERT INTO kkm_settings (grade_level, kkm_value, academic_year_id) VALUES (?, ?, ?)', 
             [grade_level, kkm_value, academic_year_id]);
         }
@@ -44,7 +40,7 @@ const saveKkmSetting = async (req, res) => {
     }
 };
 
-// 3. UPDATE: Update KKM satuan (Opsional, jika UI kamu butuh edit per baris)
+// 3. UPDATE: Update KKM satuan
 const updateKkmSetting = async (req, res) => {
     const { id } = req.params;
     const { grade_level, kkm_value, academic_year_id } = req.body;
@@ -87,30 +83,25 @@ const getReportDates = async (req, res) => {
     }
 };
 
-// Di dalam settingsController.js
-
 const saveReportDate = async (req, res) => {
-    // HAPUS semester dari req.body, karena frontend tidak ngirim
     const { academic_year_id, tipe_ujian, tanggal_pembagian } = req.body;
     
     try {
-        // 👇 TAMBAHAN: Kita cari tahu semester berapa berdasarkan academic_year_id
         const [yearData] = await db.query('SELECT semester FROM academic_years WHERE id = ?', [academic_year_id]);
         
         if (yearData.length === 0) {
             return res.status(404).json({ success: false, message: 'Tahun Ajaran tidak ditemukan' });
         }
         
-        const semester = yearData[0].semester; // Dapet deh semesternya (1 atau 2)
+        const semester = yearData[0].semester;
 
-        // Baru kita insert ke database
         await db.query(
             'INSERT INTO report_distribution_dates (academic_year_id, semester, tipe_ujian, tanggal_pembagian) VALUES (?, ?, ?, ?)',
             [academic_year_id, semester, tipe_ujian, tanggal_pembagian]
         );
         res.json({ success: true, message: 'Tanggal pembagian rapor berhasil ditambahkan!' });
     } catch (error) {
-        console.error(error); // Biar gampang nge-track kalau ada error lagi
+        console.error(error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -139,8 +130,6 @@ const deleteReportDate = async (req, res) => {
     }
 };
 
-
-
 // ==========================================
 // 🧑‍🏫 GET & SAVE SETTING WALI KELAS
 // ==========================================
@@ -155,7 +144,6 @@ const getHomeroomTeachers = async (req, res) => {
         `;
         let params = [];
 
-        // Filter berdasarkan tahun ajaran aktif jika dikirim dari frontend
         if (academic_year_id) {
             query += ' WHERE ht.academic_year_id = ?';
             params.push(academic_year_id);
@@ -176,20 +164,17 @@ const saveHomeroomTeacher = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Tahun Ajaran Aktif belum disetting!' });
         }
 
-        // Cek apakah kelas ini di TAHUN AJARAN INI sudah punya wali kelas
         const [existing] = await db.query(
             'SELECT id FROM homeroom_teachers WHERE class_id = ? AND academic_year_id = ?',
             [class_id, academic_year_id]
         );
 
         if (existing.length > 0) {
-            // Kalau sudah ada, UPDATE teacher_id nya saja
             await db.query(
                 'UPDATE homeroom_teachers SET teacher_id = ? WHERE id = ?',
                 [teacher_id, existing[0].id]
             );
         } else {
-            // Kalau belum ada, INSERT baru
             await db.query(
                 'INSERT INTO homeroom_teachers (class_id, teacher_id, academic_year_id) VALUES (?, ?, ?)',
                 [class_id, teacher_id, academic_year_id]
@@ -204,8 +189,62 @@ const saveHomeroomTeacher = async (req, res) => {
 };
 
 // ==========================================
-// 🏫 GET & SAVE PENGATURAN GLOBAL SEKOLAH
+// 📝 TIPE UJIAN (SET AKTIF)
 // ==========================================
+
+// Set Tipe Ujian Aktif (Hanya 1 yang bisa aktif)
+const setActiveExamType = async (req, res) => {
+    const { id } = req.params;
+    try {
+        // Reset semua tipe ujian menjadi nonaktif (is_active = 0)
+        await db.query('UPDATE exam_types SET is_active = 0');
+
+        // Set tipe ujian yang dipilih menjadi aktif (is_active = 1)
+        await db.query('UPDATE exam_types SET is_active = 1 WHERE id = ?', [id]);
+
+        res.json({ success: true, message: 'Tipe ujian aktif berhasil diperbarui!' });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ==========================================
+// 🏫 GET & SAVE PENGATURAN GLOBAL & AKTIF
+// ==========================================
+
+// Ambil Status Aktif Saat Ini (Tahun Ajaran & Tipe Ujian) untuk Default Filter Frontend
+const getActiveSettings = async (req, res) => {
+    try {
+        // 1. Ambil Tahun Ajaran Aktif
+        const [yearRows] = await db.query(
+            'SELECT id, tahun_pelajaran, semester FROM academic_years WHERE is_active = 1 LIMIT 1'
+        );
+
+        // 2. Ambil Tipe Ujian Aktif
+        const [examRows] = await db.query(
+            'SELECT id, kode_ujian, nama_ujian FROM exam_types WHERE is_active = 1 LIMIT 1'
+        );
+
+        const activeYear = yearRows.length > 0 ? yearRows[0] : null;
+        const activeExam = examRows.length > 0 ? examRows[0] : null;
+
+        res.json({
+            success: true,
+            data: {
+                academic_year_id: activeYear ? activeYear.id : null,
+                tahun_ajaran: activeYear ? `${activeYear.tahun_pelajaran} - Semester ${activeYear.semester}` : '',
+                tahun_pelajaran: activeYear ? activeYear.tahun_pelajaran : '',
+                semester: activeYear ? activeYear.semester : '',
+                tipe_ujian_id: activeExam ? activeExam.id : null,
+                tipe_ujian: activeExam ? activeExam.nama_ujian : '',
+                kode_ujian: activeExam ? activeExam.kode_ujian : ''
+            }
+        });
+    } catch (error) {
+        console.error("Error di getActiveSettings:", error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
 
 const getGlobalSettings = async (req, res) => {
     try {
@@ -279,5 +318,7 @@ module.exports = {
     getReportDates, 
     saveReportDate, 
     updateReportDate, 
-    deleteReportDate
+    deleteReportDate,
+    setActiveExamType,
+    getActiveSettings
 };

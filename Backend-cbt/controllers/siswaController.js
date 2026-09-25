@@ -1,13 +1,14 @@
 const db = require('../config/db');
 const xlsx = require('xlsx');
 
-// [READ] Ambil semua data siswa beserta nama kelas (JOIN)
+// [READ] Ambil semua data siswa yang AKTIF saja
 const getSiswa = async (req, res) => {
     try {
         const query = `
-            SELECT s.id, s.nis, s.nisn, s.no_peserta, s.nama, s.class_id, c.nama_kelas, s.is_login, s.is_locked 
+            SELECT s.id, s.nis, s.nisn, s.no_peserta, s.nama, s.class_id, c.nama_kelas, s.is_login, s.is_locked, s.status 
             FROM users_siswa s
             LEFT JOIN classes c ON s.class_id = c.id
+            WHERE s.status = 'Aktif' 
             ORDER BY s.id DESC
         `;
         const [siswa] = await db.query(query);
@@ -50,12 +51,14 @@ const updateSiswa = async (req, res) => {
     }
 };
 
-// [DELETE] Hapus data siswa
+// [SOFT DELETE] Jangan hapus data, ubah statusnya saja agar nilai ujian tidak hilang!
 const deleteSiswa = async (req, res) => {
     try {
         const { id } = req.params;
-        await db.query('DELETE FROM users_siswa WHERE id=?', [id]);
-        res.json({ success: true, message: 'Siswa berhasil dihapus!' });
+        // Kita ubah statusnya jadi 'Keluar' atau 'Lulus', BUKAN DELETE FROM
+        await db.query(`UPDATE users_siswa SET status = 'Keluar' WHERE id = ?`, [id]);
+        
+        res.json({ success: true, message: 'Siswa berhasil dinonaktifkan (Data nilai tetap aman)!' });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }

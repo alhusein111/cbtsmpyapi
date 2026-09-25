@@ -4,7 +4,7 @@ import {
   User, Shield, Calendar, FileText, Megaphone, Plus, Edit, Trash2, 
   Save, X, Search, ChevronLeft, ChevronRight, Building2, UserCheck, 
   Image as ImageIcon, Target, CalendarDays, Database, DownloadCloud, 
-  UploadCloud, AlertOctagon
+  UploadCloud, AlertOctagon, CheckCircle
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { Toaster, toast } from 'sonner';
@@ -290,6 +290,19 @@ const Pengaturan = () => {
         if (type === 'raport') fetchRaportDates();
       }
     } catch (err) { toast.error(err.response?.data?.message || 'Gagal menghapus data'); }
+  };
+
+  const handleSetActiveTipe = async (id) => {
+    try {
+      const res = await api.put(`/api/settings/ujian/${id}/aktif`);
+      if (res.data.success) {
+        toast.success('Tipe ujian aktif berhasil diperbarui!');
+        fetchExamTypes(); // Refresh tabel Jenis Ujian
+      }
+    } catch (error) {
+      console.error('Gagal mengubah status tipe ujian:', error);
+      toast.error('Gagal mengubah status tipe ujian.');
+    }
   };
 
   // --- FUNGSI BACKUP (DOWNLOAD SQL) ---
@@ -687,43 +700,55 @@ const Pengaturan = () => {
           )}
 
           {/* TAB: UJIAN (HANYA ADMIN) */}
-          {userRole === 'admin' && activeTab === 'ujian' && (
-            <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-              <div className="p-6 border-b border-slate-100 flex justify-between items-center">
-                <h2 className="text-lg font-bold">Jenis Ujian</h2>
-                <button onClick={() => openModal('ujian')} className="px-4 py-2 bg-indigo-900 text-white rounded-lg flex items-center gap-2 text-sm font-medium hover:bg-indigo-800 transition">
-                  <Plus size={16} /> Tambah Jenis
-                </button>
-              </div>
-              {renderTableControls()}
-              <div className="overflow-x-auto px-6">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr>
-                      <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600 w-16">#</th>
-                      <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600">Kode Ujian</th>
-                      <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600">Nama Ujian</th>
-                      <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600 text-center w-24">Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {resUjian.data.length > 0 ? resUjian.data.map((et, index) => (
-                      <tr key={et.id} className="hover:bg-slate-50 transition-colors">
-                        <td className="border-0! border-b! border-slate-100! p-4 text-slate-500">{(currentPage - 1) * itemsPerPage + index + 1}</td>
-                        <td className="border-0! border-b! border-slate-100! p-4 font-medium text-slate-800">{et.kode_ujian}</td>
-                        <td className="border-0! border-b! border-slate-100! p-4 text-slate-600">{et.nama_ujian}</td>
-                        <td className="border-0! border-b! border-slate-100! p-4 text-center">
-                          <button onClick={() => openModal('ujian', et)} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded mr-1 transition"><Edit size={16}/></button>
-                          <button onClick={() => handleDelete('ujian', et.id)} className="p-1.5 text-red-600 hover:bg-red-50 rounded transition"><Trash2 size={16}/></button>
-                        </td>
+            {userRole === 'admin' && activeTab === 'ujian' && (
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="p-6 border-b border-slate-100 flex justify-between items-center">
+                  <h2 className="text-lg font-bold">Jenis Ujian</h2>
+                  <button onClick={() => openModal('ujian')} className="px-4 py-2 bg-indigo-900 text-white rounded-lg flex items-center gap-2 text-sm font-medium hover:bg-indigo-800 transition">
+                    <Plus size={16} /> Tambah Jenis
+                  </button>
+                </div>
+                {renderTableControls()}
+                <div className="overflow-x-auto px-6">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr>
+                        <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600 w-16">#</th>
+                        <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600">Kode Ujian</th>
+                        <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600">Nama Ujian</th>
+                        <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600 text-center">Status</th>
+                        <th className="border-0! border-b-2! border-slate-100! p-4 font-semibold text-sm text-slate-600 text-center w-32">Aksi</th>
                       </tr>
-                    )) : <tr><td colSpan="4" className="border-0! border-b! border-slate-100! text-center p-6 text-slate-500">Tidak ada data ditemukan</td></tr>}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody>
+                      {resUjian.data.length > 0 ? resUjian.data.map((et, index) => (
+                        <tr key={et.id} className="hover:bg-slate-50 transition-colors">
+                          <td className="border-0! border-b! border-slate-100! p-4 text-slate-500">{(currentPage - 1) * itemsPerPage + index + 1}</td>
+                          <td className="border-0! border-b! border-slate-100! p-4 font-medium text-slate-800">{et.kode_ujian}</td>
+                          <td className="border-0! border-b! border-slate-100! p-4 text-slate-600">{et.nama_ujian}</td>
+                          <td className="border-0! border-b! border-slate-100! p-4 text-center">
+                            <span className={`px-2.5 py-1 text-xs font-semibold rounded-full ${et.is_active ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-500'}`}>
+                              {et.is_active ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </td>
+                          <td className="border-0! border-b! border-slate-100! p-4 text-center">
+                            {/* Asumsi Anda akan membuat fungsi handleSetActiveTipe(id) */}
+                            {!et.is_active && (
+                              <button onClick={() => handleSetActiveTipe(et.id)} className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded mr-1 transition" title="Set Aktif">
+                                <CheckCircle size={16}/>
+                              </button>
+                            )}
+                            <button onClick={() => openModal('ujian', et)} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded mr-1 transition"><Edit size={16}/></button>
+                            <button onClick={() => handleDelete('ujian', et.id)} className="p-1.5 text-red-600 hover:bg-red-50 rounded transition"><Trash2 size={16}/></button>
+                          </td>
+                        </tr>
+                      )) : <tr><td colSpan="5" className="border-0! border-b! border-slate-100! text-center p-6 text-slate-500">Tidak ada data ditemukan</td></tr>}
+                    </tbody>
+                  </table>
+                </div>
+                {renderPagination(resUjian.totalPages)}
               </div>
-              {renderPagination(resUjian.totalPages)}
-            </div>
-          )}
+            )}
 
           {/* TAB: KKM (HANYA ADMIN) */}
           {userRole === 'admin' && activeTab === 'kkm' && (

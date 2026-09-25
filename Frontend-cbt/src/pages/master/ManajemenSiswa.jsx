@@ -3,7 +3,7 @@ import {
   Plus, Download, Filter, Edit, Trash2, 
   Users, CheckCircle, MoreHorizontal, XCircle, Search,
   Upload, FileSpreadsheet, ChevronLeft, ChevronRight, BarChart2,
-  CheckSquare, ArrowUpDown, ArrowUp, ArrowDown, RefreshCcw
+  CheckSquare, ArrowUpDown, ArrowUp, ArrowDown, RefreshCcw, GraduationCap
 } from 'lucide-react';
 
 // Import SweetAlert2 dan Sonner
@@ -32,6 +32,9 @@ const ManajemenSiswa = () => {
   const [siswa, setSiswa] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [classes, setClasses] = useState([]);
+  
+  // 🔥 NEW: State isSubmitting untuk mencegah double submit
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   // STATE MODALS & FORM
   const [isModalFormOpen, setIsModalFormOpen] = useState(false);
@@ -39,13 +42,14 @@ const ManajemenSiswa = () => {
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState(null);
   const [formData, setFormData] = useState({
-    nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0 
+    nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0, status_akademik: 'Aktif'
   });
   const [importFile, setImportFile] = useState(null);
 
   // STATE PENCARIAN, FILTER, PAGINASI, SORTIR
   const [searchTerm, setSearchTerm] = useState('');
   const [filterKelas, setFilterKelas] = useState('Semua Kelas');
+  const [filterStatus, setFilterStatus] = useState('Semua Status'); // 🔥 NEW: Filter Status
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   
@@ -90,13 +94,13 @@ const ManajemenSiswa = () => {
     setCurrentPage(1);
     setSelectedSiswa([]); 
     setTargetClassId(''); 
-  }, [searchTerm, filterKelas, itemsPerPage]);
+  }, [searchTerm, filterKelas, filterStatus, itemsPerPage]);
 
   // ==========================================
   // 3. LOGIKA FILTER, SORTIR & PAGINASI
   // ==========================================
 
-  // A. Filter (Pencarian & Kelas)
+  // A. Filter (Pencarian, Kelas & Status Akademik)
   const filteredSiswa = useMemo(() => {
     return siswa.filter(item => {
       const matchSearch = (item.nama?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
@@ -108,9 +112,16 @@ const ManajemenSiswa = () => {
       if (filterKelas !== 'Semua Kelas') {
         matchKelas = String(item.class_id) === String(filterKelas);
       }
-      return matchSearch && matchKelas;
+
+      let matchStatus = true;
+      if (filterStatus !== 'Semua Status') {
+        const itemStatus = item.status_akademik || 'Aktif'; // Default ke aktif jika kosong
+        matchStatus = itemStatus === filterStatus;
+      }
+
+      return matchSearch && matchKelas && matchStatus;
     });
-  }, [siswa, searchTerm, filterKelas]);
+  }, [siswa, searchTerm, filterKelas, filterStatus]);
 
   // B. Sortir (Pengurutan Data)
   const sortedSiswa = useMemo(() => {
@@ -146,7 +157,7 @@ const ManajemenSiswa = () => {
   const currentItems = sortedSiswa.slice(startIndex, endIndex);
 
   // ==========================================
-  // 4. HANDLERS UI & SORTIR
+  // 4. HANDLERS UI, SORTIR & BADGE
   // ==========================================
   const handleSort = (key) => {
     let direction = 'asc';
@@ -158,6 +169,18 @@ const ManajemenSiswa = () => {
     if (sortConfig.key !== key) return <ArrowUpDown size={14} className="text-slate-300 inline ml-1 opacity-50 group-hover:opacity-100 transition-opacity" />;
     if (sortConfig.direction === 'asc') return <ArrowUp size={14} className="text-blue-600 inline ml-1" />;
     return <ArrowDown size={14} className="text-blue-600 inline ml-1" />;
+  };
+
+  // 🔥 NEW: Fungsi Render Badge Status Akademik
+  const renderStatusBadge = (status) => {
+    const stat = status || 'Aktif';
+    switch(stat) {
+      case 'Aktif': return <span className="bg-emerald-100 text-emerald-700 px-3 py-1 text-xs font-semibold rounded-full border border-emerald-200">AKTIF</span>;
+      case 'Lulus': return <span className="bg-blue-100 text-blue-700 px-3 py-1 text-xs font-semibold rounded-full border border-blue-200">LULUS</span>;
+      case 'Pindah': return <span className="bg-amber-100 text-amber-700 px-3 py-1 text-xs font-semibold rounded-full border border-amber-200">PINDAH</span>;
+      case 'Keluar': return <span className="bg-rose-100 text-rose-700 px-3 py-1 text-xs font-semibold rounded-full border border-rose-200">KELUAR</span>;
+      default: return <span className="bg-slate-100 text-slate-700 px-3 py-1 text-xs font-semibold rounded-full border border-slate-200">{stat.toUpperCase()}</span>;
+    }
   };
 
   // ==========================================
@@ -216,6 +239,31 @@ const ManajemenSiswa = () => {
     }
   };
 
+  // 🔥 NEW: Fungsi Bulk Action "Luluskan"
+  const handleBulkLuluskan = async () => {
+    const result = await Swal.fire({
+      title: `Luluskan ${selectedSiswa.length} Siswa?`,
+      text: "Siswa akan diluluskan dan akun otomatis dinonaktifkan.",
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#3b82f6', cancelButtonColor: '#64748b',
+      confirmButtonText: 'Ya, Luluskan!', cancelButtonText: 'Batal'
+    });
+
+    if (result.isConfirmed) {
+      const toastId = toast.loading('Sedang memproses kelulusan massal...');
+      try {
+        await Promise.all(selectedSiswa.map(id => {
+          const existingData = siswa.find(s => s.id === id);
+          // Set status_akademik = Lulus dan is_locked = 1 (Terkunci/Non-aktif)
+          return api.put(`${ENDPOINT}/${id}`, { ...existingData, status_akademik: 'Lulus', is_locked: 1 });
+        }));
+        toast.success(`${selectedSiswa.length} siswa berhasil diluluskan!`, { id: toastId });
+        setSelectedSiswa([]); fetchSiswa(); 
+      } catch (error) { toast.error('Gagal memproses kelulusan siswa!', { id: toastId }); }
+    }
+  };
+
   const handleBulkUpgradeClass = async () => {
     if (!targetClassId) return toast.warning('Pilih kelas tujuan terlebih dahulu pada dropdown!');
     const targetClassName = classes.find(c => String(c.id) === String(targetClassId))?.nama_kelas || 'Kelas Baru';
@@ -241,7 +289,6 @@ const ManajemenSiswa = () => {
     }
   };
 
-  // 🔥 FUNGSI BARU: RESET DEVICE MASSAL
   const handleBulkResetDevice = async () => {
     const result = await Swal.fire({
       title: `Reset Device ${selectedSiswa.length} Siswa?`,
@@ -255,7 +302,6 @@ const ManajemenSiswa = () => {
     if (result.isConfirmed) {
       const toastId = toast.loading('Sedang me-reset device siswa...');
       try {
-        // 👇 PERBAIKAN DI SINI: ubah { siswa_id: id } menjadi { id: id }
         await Promise.all(selectedSiswa.map(id => api.post('/api/admin/peserta/reset-login', { id: id })));
         toast.success(`${selectedSiswa.length} device siswa berhasil di-reset!`, { id: toastId });
         setSelectedSiswa([]); fetchSiswa(); 
@@ -266,8 +312,6 @@ const ManajemenSiswa = () => {
   // ==========================================
   // 6. HANDLERS NORMAL (CRUD & RESET)
   // ==========================================
-  
-  // 🔥 FUNGSI BARU: RESET DEVICE SATUAN
   const handleResetDevice = async (id) => {
     const result = await Swal.fire({
       title: 'Reset Login/Device?',
@@ -280,7 +324,6 @@ const ManajemenSiswa = () => {
 
     if (result.isConfirmed) {
       try {
-        // 👇 PERBAIKAN DI SINI: ubah { siswa_id: id } menjadi { id: id }
         const res = await api.post('/api/admin/peserta/reset-login', { id: id });
         if (res.data.success) {
           toast.success('Device siswa berhasil di-reset!');
@@ -290,23 +333,45 @@ const ManajemenSiswa = () => {
     }
   };
 
-  const handleChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
+  // 🔥 PERBAIKAN: handleChange parsing angka otomatis
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    let parsedValue = value;
+    
+    // Ubah ke tipe Number khusus dropdown angka
+    if (name === 'class_id' || name === 'is_locked') {
+      parsedValue = Number(value);
+    }
+    
+    setFormData({ ...formData, [name]: parsedValue });
+  };
 
   const handleOpenAdd = () => {
     setIsEditMode(false);
-    setFormData({ nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0 });
+    setFormData({ nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0, status_akademik: 'Aktif' });
     setIsModalFormOpen(true);
   };
 
   const handleOpenEdit = (item) => {
     setIsEditMode(true);
     setEditId(item.id);
-    setFormData({ nis: item.nis, nisn: item.nisn || '', no_peserta: item.no_peserta, nama: item.nama, class_id: item.class_id, is_locked: item.is_locked || 0 });
+    setFormData({ 
+      nis: item.nis, 
+      nisn: item.nisn || '', 
+      no_peserta: item.no_peserta, 
+      nama: item.nama, 
+      class_id: item.class_id, 
+      is_locked: item.is_locked || 0,
+      status_akademik: item.status_akademik || 'Aktif'
+    });
     setIsModalFormOpen(true);
   };
 
   const handleSubmitForm = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return; // Mencegah double click
+    setIsSubmitting(true);
+    
     try {
       let response;
       if (isEditMode) response = await api.put(`${ENDPOINT}/${editId}`, formData);
@@ -316,7 +381,11 @@ const ManajemenSiswa = () => {
         toast.success(response.data.message || 'Data siswa berhasil disimpan!');
         setIsModalFormOpen(false); fetchSiswa(); 
       } else toast.error(response.data.message || 'Gagal menyimpan data siswa.');
-    } catch (error) { toast.error(error.response?.data?.message || 'Terjadi kesalahan pada server!'); }
+    } catch (error) { 
+      toast.error(error.response?.data?.message || 'Terjadi kesalahan pada server!'); 
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const handleDelete = async (id) => {
@@ -337,6 +406,9 @@ const ManajemenSiswa = () => {
   const handleImportSubmit = async (e) => {
     e.preventDefault();
     if (!importFile) return toast.warning('Pilih file Excel terlebih dahulu mas brow!');
+    if (isSubmitting) return;
+
+    setIsSubmitting(true);
     const dataForm = new FormData(); dataForm.append('file', importFile);
     const toastId = toast.loading('Sedang mengimpor data siswa...');
 
@@ -346,7 +418,11 @@ const ManajemenSiswa = () => {
         toast.success(response.data.message || 'Data berhasil diimport.', { id: toastId });
         setIsModalImportOpen(false); setImportFile(null); fetchSiswa(); 
       } else toast.error(response.data.message || 'Gagal mengimpor data.', { id: toastId });
-    } catch (error) { toast.error(error.response?.data?.message || 'Gagal mengimpor file Excel!', { id: toastId }); }
+    } catch (error) { 
+      toast.error(error.response?.data?.message || 'Gagal mengimpor file Excel!', { id: toastId }); 
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const getStatusPill = (isLogin, isLocked) => {
@@ -413,8 +489,9 @@ const ManajemenSiswa = () => {
       <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
         
         {/* Table Toolbar */}
-        <div className="p-5 border-b border-slate-100 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4 bg-slate-50/50">
-          <div className="flex flex-col sm:flex-row items-center gap-3 w-full lg:w-auto">
+        <div className="p-5 border-b border-slate-100 flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 bg-slate-50/50">
+          
+          <div className="flex flex-col sm:flex-row items-center gap-3 w-full xl:w-auto">
             <div className="relative w-full sm:w-72">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
               <input 
@@ -437,9 +514,24 @@ const ManajemenSiswa = () => {
                 {classes.map(c => <option key={c.id} value={c.id}>{c.nama_kelas}</option>)}
               </select>
             </div>
+
+            {/* 🔥 NEW: Filter Status Akademik */}
+            <div className="flex items-center gap-2 w-full sm:w-auto">
+              <select 
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value)}
+                className="w-full sm:w-auto px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500 shadow-sm font-medium cursor-pointer"
+              >
+                <option value="Semua Status">Semua Status</option>
+                <option value="Aktif">Aktif</option>
+                <option value="Lulus">Lulus</option>
+                <option value="Pindah">Pindah</option>
+                <option value="Keluar">Keluar</option>
+              </select>
+            </div>
           </div>
 
-          <div className="flex items-center gap-3 w-full lg:w-auto">
+          <div className="flex items-center gap-3 w-full xl:w-auto mt-2 xl:mt-0">
             {userRole === 'admin' && (
               <Button variant="outline" className="flex items-center gap-2 text-sm py-2 shadow-sm border-slate-200 bg-white w-full sm:w-auto justify-center" onClick={() => setIsModalImportOpen(true)}>
                 <Upload size={16} /> Import
@@ -451,7 +543,7 @@ const ManajemenSiswa = () => {
           </div>
         </div>
 
-        {/* 🔥 PANEL BULK ACTIONS */}
+{/* 🔥 PANEL BULK ACTIONS */}
         {selectedSiswa.length > 0 && userRole === 'admin' && (
           <div className="bg-blue-50 px-5 py-3 border-b border-blue-100 flex flex-col md:flex-row items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
             <div className="flex items-center gap-2 text-blue-800 font-semibold text-sm">
@@ -482,8 +574,13 @@ const ManajemenSiswa = () => {
               <button onClick={() => handleBulkStatusUpdate(1)} className="px-3 py-1.5 text-xs font-bold bg-rose-100 text-rose-700 hover:bg-rose-200 rounded-lg transition-colors border border-rose-200">
                 Nonaktifkan
               </button>
+
+              {/* 🔥 NEW: TOMBOL BULK LULUSKAN */}
+              <button onClick={handleBulkLuluskan} className="px-3 py-1.5 text-xs font-bold bg-blue-100 text-blue-700 hover:bg-blue-200 rounded-lg transition-colors border border-blue-200 flex items-center gap-1.5">
+                <GraduationCap size={14} /> Luluskan
+              </button>
               
-              {/* 🔥 TOMBOL BULK RESET DEVICE */}
+              {/* TOMBOL BULK RESET DEVICE */}
               <button onClick={handleBulkResetDevice} className="px-3 py-1.5 text-xs font-bold bg-sky-100 text-sky-700 hover:bg-sky-200 rounded-lg transition-colors border border-sky-200 flex items-center gap-1.5">
                 <RefreshCcw size={14} /> Reset Device
               </button>
@@ -517,8 +614,12 @@ const ManajemenSiswa = () => {
                 <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('class_id')}>
                   KELAS {getSortIcon('class_id')}
                 </th>
+                {/* 🔥 NEW: HEADER STATUS AKADEMIK */}
+                <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('status_akademik')}>
+                  AKADEMIK {getSortIcon('status_akademik')}
+                </th>
                 <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('is_login')}>
-                  STATUS {getSortIcon('is_login')}
+                  STATUS LOGIN {getSortIcon('is_login')}
                 </th>
                 {userRole === 'admin' && (
                   <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 text-right whitespace-nowrap">AKSI</th>
@@ -527,9 +628,9 @@ const ManajemenSiswa = () => {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {isLoading ? (
-                <tr><td colSpan={userRole === 'admin' ? 6 : 5} className="text-center py-10 text-slate-500">Memuat data...</td></tr>
+                <tr><td colSpan={userRole === 'admin' ? 7 : 6} className="text-center py-10 text-slate-500">Memuat data...</td></tr>
               ) : currentItems.length === 0 ? (
-                <tr><td colSpan={userRole === 'admin' ? 6 : 5} className="text-center py-10 text-slate-500">Tidak ada data siswa yang ditemukan.</td></tr>
+                <tr><td colSpan={userRole === 'admin' ? 7 : 6} className="text-center py-10 text-slate-500">Tidak ada data siswa yang ditemukan.</td></tr>
               ) : (
                 currentItems.map((item) => (
                   <tr key={item.id} className={`hover:bg-slate-50 transition-colors ${selectedSiswa.includes(item.id) ? 'bg-blue-50/30' : ''}`}>
@@ -554,13 +655,19 @@ const ManajemenSiswa = () => {
                       </div>
                     </td>
                     <td className="px-4 py-3 sm:px-6 sm:py-4 font-semibold text-slate-600 whitespace-nowrap">{item.nama_kelas || `ID: ${item.class_id}`}</td>
+                    
+                    {/* 🔥 NEW: BADGE STATUS AKADEMIK */}
+                    <td className="px-4 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
+                      {renderStatusBadge(item.status_akademik)}
+                    </td>
+                    
                     <td className="px-4 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
                       {getStatusPill(item.is_login, item.is_locked)}
                     </td>
                     {userRole === 'admin' && (
                       <td className="px-4 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
-                          {/* 🔥 TOMBOL RESET DEVICE SATUAN */}
+                          {/* TOMBOL RESET DEVICE SATUAN */}
                           <button onClick={() => handleResetDevice(item.id)} className="p-2 text-slate-400 hover:text-sky-600 hover:bg-sky-50 rounded-lg transition-colors" title="Reset Device Login">
                             <RefreshCcw size={16} />
                           </button>
@@ -580,7 +687,7 @@ const ManajemenSiswa = () => {
           </table>
         </div>
 
-        {/* Paginasi yang Sudah Aktif */}
+        {/* Paginasi */}
         {!isLoading && totalItems > 0 && (
           <div className="p-4 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-4 bg-white text-sm text-slate-500">
             <div className="flex items-center gap-3">
@@ -646,7 +753,7 @@ const ManajemenSiswa = () => {
       </div>
 
       {/* MODAL FORM (ADD/EDIT) */}
-      <Modal isOpen={isModalFormOpen} onClose={() => setIsModalFormOpen(false)} title={isEditMode ? "Edit Data Siswa" : "Tambah Siswa Baru"}>
+      <Modal isOpen={isModalFormOpen} onClose={() => !isSubmitting && setIsModalFormOpen(false)} title={isEditMode ? "Edit Data Siswa" : "Tambah Siswa Baru"}>
         <form onSubmit={handleSubmitForm} className="space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div className="space-y-1.5">
@@ -679,7 +786,18 @@ const ManajemenSiswa = () => {
               <input type="text" name="nama" value={formData.nama} onChange={handleChange} placeholder="Nama lengkap sesuai ijazah" className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm" required />
             </div>
 
-            <div className="md:col-span-2 space-y-1.5">
+            {/* 🔥 NEW: DROPDOWN STATUS AKADEMIK */}
+            <div className="md:col-span-1 space-y-1.5">
+              <label className="text-sm font-bold text-slate-700">Status Akademik <span className="text-red-500">*</span></label>
+              <select name="status_akademik" value={formData.status_akademik} onChange={handleChange} className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm font-medium" required>
+                <option value="Aktif">Aktif</option>
+                <option value="Lulus">Lulus</option>
+                <option value="Pindah">Pindah</option>
+                <option value="Keluar">Keluar</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-1 space-y-1.5">
               <label className="text-sm font-bold text-slate-700">Status Akun <span className="text-red-500">*</span></label>
               <select name="is_locked" value={formData.is_locked} onChange={handleChange} className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm font-medium" required>
                 <option value={0}>Aktif (Bisa Login)</option>
@@ -689,14 +807,18 @@ const ManajemenSiswa = () => {
           </div>
 
           <div className="flex justify-end gap-3 pt-5 border-t border-slate-100">
-            <Button type="button" variant="outline" className="border-slate-200" onClick={() => setIsModalFormOpen(false)}>Batal</Button>
-            <Button type="submit" variant="primary" className="bg-blue-600 hover:bg-blue-700 text-white shadow-md">Simpan Data</Button>
+            <Button type="button" variant="outline" className="border-slate-200" disabled={isSubmitting} onClick={() => setIsModalFormOpen(false)}>Batal</Button>
+            
+            {/* 🔥 NEW: STATE ISSUBMITTING DI TOMBOL */}
+            <Button type="submit" variant="primary" disabled={isSubmitting} className="bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-70 disabled:cursor-not-allowed">
+              {isSubmitting ? 'Menyimpan...' : 'Simpan Data'}
+            </Button>
           </div>
         </form>
       </Modal>
 
       {/* MODAL IMPORT EXCEL */}
-      <Modal isOpen={isModalImportOpen} onClose={() => setIsModalImportOpen(false)} title="Import Data Siswa (Excel)">
+      <Modal isOpen={isModalImportOpen} onClose={() => !isSubmitting && setIsModalImportOpen(false)} title="Import Data Siswa (Excel)">
         <form onSubmit={handleImportSubmit} className="space-y-5">
           <div className="bg-blue-50/50 border border-blue-100 p-4 rounded-xl flex items-center justify-between gap-4">
             <div>
@@ -722,13 +844,18 @@ const ManajemenSiswa = () => {
               type="file" 
               accept=".xlsx, .xls"
               onChange={(e) => setImportFile(e.target.files[0])}
-              className="text-sm file:mr-4 file:py-2.5 file:px-5 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer text-slate-500 w-full max-w-xs"
+              disabled={isSubmitting}
+              className="text-sm file:mr-4 file:py-2.5 file:px-5 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer text-slate-500 w-full max-w-xs disabled:opacity-50"
               required
             />
           </div>
           <div className="flex justify-end gap-3 pt-4">
-            <Button type="button" variant="outline" className="border-slate-200" onClick={() => setIsModalImportOpen(false)}>Batal</Button>
-            <Button type="submit" variant="primary" className="bg-blue-600 hover:bg-blue-700 text-white shadow-md">Mulai Import</Button>
+            <Button type="button" variant="outline" className="border-slate-200" disabled={isSubmitting} onClick={() => setIsModalImportOpen(false)}>Batal</Button>
+            
+            {/* 🔥 NEW: STATE ISSUBMITTING DI TOMBOL IMPORT */}
+            <Button type="submit" variant="primary" disabled={isSubmitting} className="bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-70 disabled:cursor-not-allowed">
+              {isSubmitting ? 'Mengimpor...' : 'Mulai Import'}
+            </Button>
           </div>
         </form>
       </Modal>

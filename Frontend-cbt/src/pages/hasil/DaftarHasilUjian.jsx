@@ -18,26 +18,72 @@ const DaftarHasilUjian = () => {
   const [filterKelas, setFilterKelas] = useState('');
   const [filterMapel, setFilterMapel] = useState('');
   const [filterTipe, setFilterTipe] = useState(''); 
+  
+  // State untuk menyimpan nilai default aktif agar tombol Reset bisa kembali ke settingan awal
+  const [defaultTahunAjaran, setDefaultTahunAjaran] = useState('');
+  const [defaultTipeUjian, setDefaultTipeUjian] = useState('');
 
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
 
-
   useEffect(() => {
-    fetchExams();
+    fetchInitialData();
   }, []);
 
-  const fetchExams = async () => {
-    setIsLoading(true);
-    try {
-      const response = await api.get('/api/admin/hasil/daftar-ujian'); 
-      if (response.data.success) {
-        setExams(response.data.data);
+  const fetchInitialData = async () => {
+  setIsLoading(true);
+  try {
+    // 1. Ambil Settingan Aktif dari Backend
+    const settingRes = await api.get('/api/settings/aktif');
+    let tahunAktif = '';
+    let tipeAktif = '';
+
+    if (settingRes.data.success && settingRes.data.data) {
+      const { tahun_pelajaran, semester, tipe_ujian } = settingRes.data.data;
+      tipeAktif = tipe_ujian || '';
+
+      // Bentuk format awal (misal: "2026/2027 - Ganjil" jika semester dipisah)
+      if (tahun_pelajaran) {
+        if (semester && !tahun_pelajaran.includes('-')) {
+          tahunAktif = `${tahun_pelajaran} - ${semester}`;
+        } else {
+          tahunAktif = tahun_pelajaran;
+        }
+      }
+    }
+
+    // 2. Ambil semua data ujian
+    const response = await api.get('/api/admin/hasil/daftar-ujian'); 
+    if (response.data.success) {
+      const dataExams = response.data.data || [];
+      setExams(dataExams);
+
+      // 3. OTO-MATCHING: Pastikan 'tahunAktif' cocok 100% dengan teks yang ada di daftar ujian
+      if (tahunAktif && dataExams.length > 0) {
+        // Cek apakah ada yang cocok persis
+        const isExactMatch = dataExams.some(e => e.tahun_ajaran === tahunAktif);
+        
+        // Jika tidak persis sama, cari data ujian yang mengandung angka tahun tersebut (misal "2026/2027")
+        if (!isExactMatch) {
+          const rawTahun = settingRes.data.data.tahun_pelajaran;
+          const matchedExam = dataExams.find(e => e.tahun_ajaran && e.tahun_ajaran.includes(rawTahun));
+          if (matchedExam) {
+            tahunAktif = matchedExam.tahun_ajaran; // Mengambil string asli dari database ujian
+          }
+        }
+      }
+
+      // 4. Set state filter dan default
+      setFilterTahunAjaran(tahunAktif || '');
+      setDefaultTahunAjaran(tahunAktif || '');
+      setFilterTipe(tipeAktif || '');
+      setDefaultTipeUjian(tipeAktif || '');
+
       } else {
         setError('Gagal memuat data ujian');
       }
     } catch (err) {
-      console.error("Error fetching exams:", err);
+      console.error("Error fetching initial data:", err);
       setError('Terjadi kesalahan saat menghubungi server.');
     } finally {
       setIsLoading(false);
@@ -52,7 +98,6 @@ const DaftarHasilUjian = () => {
   const filteredExams = exams.filter((exam) => {
     const searchLower = searchTerm.toLowerCase();
     const matchesSearch = (
-      
       (exam.judul && exam.judul.toLowerCase().includes(searchLower)) ||
       (exam.mapel && exam.mapel.toLowerCase().includes(searchLower)) ||
       (exam.guru && exam.guru.toLowerCase().includes(searchLower))
@@ -286,10 +331,10 @@ const handleExportExcel = async (examId, judulUjian = "Ujian") => {
           <div className="flex items-end">
             <button 
               onClick={() => { 
-                setFilterTahunAjaran(''); // Reset tahun ajaran
+                setFilterTahunAjaran(defaultTahunAjaran); // Kembali ke tahun ajaran aktif
                 setFilterKelas(''); 
                 setFilterMapel(''); 
-                setFilterTipe(''); 
+                setFilterTipe(defaultTipeUjian); // Kembali ke tipe ujian aktif
                 setSearchTerm(''); 
               }} 
               className="text-sm text-red-500 hover:text-red-700 font-medium px-2 py-2"
