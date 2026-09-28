@@ -38,6 +38,40 @@ export const downloadTemplateStaff = () => {
     XLSX.writeFile(wb, "Template_Import_Staff.xlsx");
 };
 
+export const exportDataStaff = (dataStaff) => {
+  // Format data agar header tabel Excelnya rapi dan bahasanya enak dibaca
+  const formattedData = dataStaff.map((item, index) => ({
+    'No': index + 1,
+    'NUPTK / ID Pegawai': item.nuptk || '-',
+    'Nama Lengkap': item.nama_lengkap,
+    'Username': item.username,
+    'Peran': item.role === 'admin' ? 'Tenaga Kependidikan / Admin' : item.role === 'kepala_sekolah' ? 'Kepala Sekolah' : 'Guru Pengajar',
+    'Status Online': item.is_online === 1 ? 'Online' : 'Offline',
+    'Terakhir Aktif': item.terakhir_aktif || 'Belum pernah aktif'
+  }));
+
+  // Buat worksheet dan workbook
+  const worksheet = XLSX.utils.json_to_sheet(formattedData);
+  const workbook = XLSX.utils.book_new();
+  
+  // Atur lebar kolom (opsional tapi bikin rapi)
+  const wscols = [
+    { wch: 5 },  // No
+    { wch: 20 }, // NUPTK
+    { wch: 30 }, // Nama Lengkap
+    { wch: 20 }, // Username
+    { wch: 25 }, // Peran
+    { wch: 15 }, // Status
+    { wch: 20 }  // Terakhir Aktif
+  ];
+  worksheet['!cols'] = wscols;
+
+  XLSX.utils.book_append_sheet(workbook, worksheet, "Data Staf");
+  
+  // Download filenya
+  XLSX.writeFile(workbook, `Data_Staf_${new Date().toISOString().slice(0, 10)}.xlsx`);
+};
+
 // 3. Fungsi Template Soal (Berdasarkan Mapel)
 export const downloadTemplateSoal = (namaMapel) => {
     const data = [

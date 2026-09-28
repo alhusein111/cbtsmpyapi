@@ -4,7 +4,7 @@ import {
   Search, Download, Plus, Edit, Trash2, 
   Calendar, FileText, ArrowRight, Upload,
   ChevronLeft, ChevronRight, Radio,
-  ArrowUpDown, ArrowUp, ArrowDown // 🔥 BARU: Import icon untuk sortir
+  ArrowUpDown, ArrowUp, ArrowDown// 🔥 BARU: Import icon untuk sortir
 } from 'lucide-react';
 import Button from '../../components/Button';
 import Modal from '../../components/Modal';
@@ -17,7 +17,7 @@ import { toast } from 'sonner';
 import api from '../../api/axiosConfig';
 
 // Import fungsi pembuat template Excel
-import { downloadTemplateStaff } from '../../utils/excelTemplates';
+import { downloadTemplateStaff, exportDataStaff } from '../../utils/excelTemplates';
 
 const ENDPOINT = '/api/staff';
 
@@ -152,6 +152,15 @@ const ManajemenStaf = () => {
   // ==========================================
   // HANDLERS CRUD
   // ==========================================
+  const handleExportExcel = () => {
+    if (sortedStaff.length === 0) {
+      return toast.warning('Tidak ada data staf untuk diekspor!');
+    }
+    // Ekspor data yang sudah disortir & difilter
+    exportDataStaff(sortedStaff);
+    toast.success('Data staf berhasil diekspor ke Excel!');
+  };
+
   const handleChange = (e) => setFormData({ ...formData, [e.target.name]: e.target.value });
 
   const handleOpenAdd = () => {
@@ -225,17 +234,20 @@ const ManajemenStaf = () => {
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-10">
-      
+     
       {/* HEADER */}
       <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
         <div>
           <h1 className="text-2xl font-bold text-on-surface">Manajemen Staf & Guru</h1>
           <p className="text-sm text-slate-500 mt-1">Kelola data tenaga pendidik dan kependidikan.</p>
         </div>
-        
+
         <div className="flex items-center gap-3 w-full sm:w-auto">
+        <Button variant="outline" className="flex items-center gap-2 bg-white" onClick={handleExportExcel}>
+          <FileText size={18} /> Ekspor Excel
+        </Button>
           <Button variant="outline" className="flex items-center gap-2 bg-white" onClick={() => setIsModalImportOpen(true)}>
-            <Download size={18} /> Impor Data
+            <Upload size={18} /> Impor Data
           </Button>
           <Button variant="primary" className="flex items-center gap-2 bg-on-surface hover:bg-[#1e293b] text-white" onClick={handleOpenAdd}>
             <Plus size={18} /> Tambah Staf

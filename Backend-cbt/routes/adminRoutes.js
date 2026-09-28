@@ -40,6 +40,9 @@ router.get('/dashboard', adminCtrl.getDashboardAdmin);
 // 🔒 TAMBAHKAN checkRole('admin') DI SINI BIAR GURU DITOLAK
 router.post('/exams/reset-siswa', checkRole('admin'), adminCtrl.resetSiswaUjian); 
 
+// 🔥 RUTE BARU: PAKSA SELESAI (HANYA ADMIN)
+router.post('/exams/force-finish', checkRole('admin'), adminCtrl.forceFinishUjian);
+
 // ✅ Biarkan yang ini tanpa checkRole khusus agar Guru & Admin tetap bisa akses
 router.post('/peserta/reset-login', adminCtrl.resetLoginDevice);
 

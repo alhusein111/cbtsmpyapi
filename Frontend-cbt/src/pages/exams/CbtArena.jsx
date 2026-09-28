@@ -5,6 +5,8 @@ import api from '../../api/axiosConfig'; // Sesuaikan path axios Anda
 import { toast } from 'sonner';
 import Swal from 'sweetalert2';
 
+import { io } from 'socket.io-client';
+
 // === HELPER FUNCTIONS ===
 const stripHtml = (html) => {
   if (!html) return "";
@@ -31,6 +33,7 @@ const fixHTMLContent = (html) => {
 };
 
 const BASE_URL = import.meta.env.VITE_API_URL;
+const socket = io(BASE_URL);
 // =======================
 
 const CbtArena = () => {
@@ -551,6 +554,56 @@ const CbtArena = () => {
     return { bg: 'bg-red-600 animate-pulse', text: 'text-white', progress: 'bg-red-400' };
   };
   const timerTheme = getTimerColors();
+
+  // === SOCKET.IO LISTENER ===
+
+  // 1. Fungsi penanganan saat ujian dihentikan
+  const handleForcedFinish = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch((err) => console.log(err));
+    }
+
+    Swal.fire({
+      title: 'Ujian Dihentikan!',
+      text: 'Waktu / Sesi ujian Anda telah diakhiri oleh Pengawas.',
+      icon: 'warning',
+      confirmButtonText: 'Kembali ke Dashboard',
+      confirmButtonColor: '#4f46e5',
+      allowOutsideClick: false,
+      allowEscapeKey: false,
+    }).then(() => {
+      navigate('/dashboard', { replace: true });
+    });
+  };
+
+  // 2. Hubungkan siswa ke Room Socket & Dengarkan Event dari Backend
+  useEffect(() => {
+    // Ambil data user/siswa yang login (sesuaikan dengan lokasi penyimpanan ID siswa Anda)
+    const storedUser = JSON.parse(localStorage.getItem('user') || '{}');
+    const siswaId = storedUser?.id || storedUser?.siswa_id;
+
+    // Join room khusus siswa sesuai handler backend: socket.on('student:join')
+    if (siswaId) {
+      socket.emit('student:join', { siswa_id: siswaId });
+    }
+
+    const handleForceFinishEvent = (data) => {
+      // Jika data dikirim spesifik per student_exam_id atau global
+      if (!data?.student_exam_id || String(data.student_exam_id) === String(studentExamId)) {
+        handleForcedFinish();
+      }
+    };
+
+    // Dengarkan event dari backend
+    socket.on('exam:force_finished', handleForceFinishEvent);
+    socket.on('force_logout', handleForceFinishEvent); // Event dari admin:force_logout di backend
+
+    // Cleanup listener
+    return () => {
+      socket.off('exam:force_finished', handleForceFinishEvent);
+      socket.off('force_logout', handleForceFinishEvent);
+    };
+  }, [studentExamId]);
 
   if (isInLobby) {
     return (

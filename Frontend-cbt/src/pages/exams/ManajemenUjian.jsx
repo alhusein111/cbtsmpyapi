@@ -65,6 +65,26 @@ const ManajemenUjian = () => {
     if (finalRole === 'admin') {
       fetchMasterData(); 
     }
+
+    // --- TAMBAHAN BARU: Auto-Select Filter Jenis Ujian ---
+    const fetchActiveSettings = async () => {
+      try {
+        const res = await api.get('/api/settings/aktif');
+        if (res.data.success && res.data.data) {
+          // Ambil nama tipe_ujian dari database pengaturan
+          const { tipe_ujian } = res.data.data;
+          
+          if (tipe_ujian) {
+            // Set otomatis state filter dengan tipe_ujian dari pengaturan
+            setFilterExamType(tipe_ujian);
+          }
+        }
+      } catch (error) {
+        console.error("Gagal memuat setting tipe ujian aktif:", error);
+      }
+    };
+
+    fetchActiveSettings();
   }, [finalRole]);
 
   const fetchExams = async () => {

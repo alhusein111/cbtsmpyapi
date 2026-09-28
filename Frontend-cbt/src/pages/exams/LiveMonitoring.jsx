@@ -203,7 +203,7 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
     return colors[index];
   };
 
-  const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
+const handleAksiPeserta = async (studentExamId, siswaId, actionType) => {
     try {
       if (actionType === 'buka-kunci') {
         await api.post('/api/admin/exams/reset-siswa', { student_exam_id: studentExamId });
@@ -226,6 +226,29 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
           Swal.fire('Berhasil!', 'Device siswa berhasil di-reset.', 'success');
         }
       } 
+      // 👇 TAMBAHKAN BLOK INI UNTUK FITUR PAKSA SELESAI 👇
+      else if (actionType === 'paksa-selesai') {
+        const konfirmasi = await Swal.fire({
+          title: 'Paksa Selesai Ujian?',
+          text: 'Ujian siswa ini akan dihentikan paksa dan nilainya akan langsung dihitung. Lanjutkan?',
+          icon: 'warning',
+          showCancelButton: true,
+          confirmButtonColor: '#f59e0b',
+          cancelButtonColor: '#64748b',
+          confirmButtonText: 'Ya, Paksa Selesai!'
+        });
+
+        if (konfirmasi.isConfirmed) {
+          // Sesuaikan endpoint ini dengan route di backend admin routes kamu
+          await api.post('/api/admin/exams/force-finish', { 
+              student_exam_id: studentExamId, 
+              siswa_id: siswaId 
+          });
+          await fetchMonitoringData(); 
+          Swal.fire('Berhasil!', 'Ujian berhasil dihentikan secara paksa.', 'success');
+        }
+      }
+      // 👆 SAMPAI SINI 👆
       else {
         await api.post(`/api/admin/peserta/${actionType}`, { id: siswaId });
         await fetchMonitoringData(); 
@@ -655,212 +678,592 @@ const LiveMonitoring = ({ socket, examId = 1 }) => {
 
         {/* CONTENT SISWA */}
         {isLoading ? (
-          <div className="py-10 text-center text-slate-500 animate-pulse font-medium bg-white rounded-xl border border-slate-200">Memuat data monitoring dari server...</div>
+          <div className="py-10 text-center text-slate-500 animate-pulse font-medium bg-white rounded-xl border border-slate-200">
+            Memuat data monitoring dari server...
+          </div>
         ) : viewMode === 'grid' ? (
+
+          /* GRID VIEW */
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {paginatedData.length > 0 ? paginatedData.map((p) => { 
-              const totalSoal = p.total_soal || p.totalSoal || 1; 
-              let progressPct = p.terjawab ? Math.round((p.terjawab / totalSoal) * 100) : 0;
-              if (p.status === 'Selesai' || progressPct > 100) {
+
+            {paginatedData.length > 0 ? (
+              paginatedData.map((p) => {
+                const totalSoal =
+                  p.total_soal ||
+                  p.totalSoal ||
+                  1;
+                let progressPct = p.terjawab
+                  ? Math.round((p.terjawab / totalSoal) * 100)
+                  : 0;
+                if (
+                  p.status === 'Selesai' ||
+                  progressPct > 100
+                ) {
                   progressPct = 100;
-              }
-              const displayWaktu = p.status === 'Selesai' ? (p.lama_pengerjaan || 'Selesai') : (p.sisaWaktu || '-');
+                }
+                const displayWaktu =
+                  p.status === 'Selesai'
+                    ? (p.lama_pengerjaan || 'Selesai')
+                    : (p.sisaWaktu || '-');
+                const pesertaKey = p.student_exam_id
+                  ? `exam_${p.student_exam_id}`
+                  : `siswa_${p.siswa_id}`;
+                const isChecked = selectedPeserta.some(
+                  (item) => {
+                    const itemKey = item.student_exam_id
+                      ? `exam_${item.student_exam_id}`
+                      : `siswa_${item.siswa_id}`;
+                    return itemKey === pesertaKey;
+                  }
+                );
+                return (
+                  <div
+                    key={pesertaKey}
+                    className={`
+                      bg-white
+                      p-5
+                      rounded-2xl
+                      border
+                      ${
+                        p.status === 'Terkunci'
+                          ? 'border-rose-300 bg-rose-50/20'
+                          : 'border-slate-200'
+                      }
+                      ${
+                        isChecked
+                          ? 'ring-2 ring-blue-500'
+                          : ''
+                      }
+                      shadow-sm
+                      hover:shadow-md
+                      transition-all
+                      flex
+                      flex-col
+                      justify-between
+                      gap-4
+                      relative
+                    `}
+                  >
 
-              const isChecked = selectedPeserta.some(item => 
-                (item.student_exam_id ? `exam_${item.student_exam_id}` : `siswa_${item.siswa_id}`) === 
-                (p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`)
-              );
+                    {/* CARD HEADER */}
+                    <div className="flex justify-between items-start gap-3 min-w-0 w-full">
 
-              return (
-                <div key={p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`} className={`bg-white p-5 rounded-2xl border ${p.status === 'Terkunci' ? 'border-rose-300 bg-rose-50/20' : 'border-slate-200'} ${isChecked ? 'ring-2 ring-blue-500' : ''} shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4 relative`}>
-                  
-                  {/* CARD HEADER */}
-                  <div className="flex justify-between items-start gap-3 min-w-0 w-full">
-                    <div className="flex gap-2.5 items-center min-w-0 flex-1">
-                      {/* Checkbox item di Grid View */}
-                      <input 
-                        type="checkbox"
-                        checked={isChecked}
-                        onChange={() => handleSelectRow(p)}
-                        className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer flex-shrink-0"
-                      />
-                      {/* Avatar */}
-                      <div className={`w-10 h-10 rounded-full flex-shrink-0 flex items-center justify-center text-white font-bold text-sm shadow-inner ${getAvatarColor(p.nama)}`}>
-                        {getInitials(p.nama)}
-                      </div>
-                      {/* Nama */}
-                      <div className="min-w-0 flex-1">
-                        <p className="font-bold text-slate-800 text-sm break-words line-clamp-2 leading-tight" title={p.nama}>
-                          {p.nama || 'Tanpa Nama'}
-                        </p>
-                        <p className="text-[10px] text-slate-400 font-mono mt-0.5">ID: {p.id || '-'}</p>
-                      </div>
-                    </div>
-                    {/* Badge */}
-                    <div className="flex-shrink-0 pt-0.5">
-                      {getStatusBadge(p.status)}
-                    </div>
-                  </div>
+                      <div className="flex gap-2.5 items-center min-w-0 flex-1">
 
-                  <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-bold">
-                      <span className="text-slate-500">Progress</span>
-                      <span className="text-slate-800">{progressPct}%</span>
-                    </div>
-                    <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
-                      <div className={`h-full transition-all duration-500 ${getStatusProgressBarColor(p.status)}`} style={{ width: `${progressPct}%` }}></div>
-                    </div>
-                  </div>
+                        {/* Checkbox */}
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={() => handleSelectRow(p)}
+                          className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer flex-shrink-0"
+                        />
 
-                  <div className="flex justify-between items-end pt-3 border-t border-slate-100">
-                    <div className="space-y-1">
-                      <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
-                        <Clock size={12} /> {p.status === 'Belum Login' ? 'Belum Mulai' : displayWaktu}
-                      </div>
-                      <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
-                        <CheckCircle2 size={12} /> {p.terjawab || 0} Terjawab
-                      </div>
-                      
-                      {p.status === 'Selesai' && p.waktu_selesai_pengerjaan && (
-                        <div className="text-[9px] text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded font-medium inline-block mt-1">
-                          Selesai: {new Date(p.waktu_selesai_pengerjaan).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })}
+                        {/* Avatar */}
+                        <div
+                          className={`
+                            w-10 h-10
+                            rounded-full
+                            flex-shrink-0
+                            flex
+                            items-center
+                            justify-center
+                            text-white
+                            font-bold
+                            text-sm
+                            shadow-inner
+                            ${getAvatarColor(p.nama)}
+                          `}
+                        >
+                          {getInitials(p.nama)}
                         </div>
-                      )}
+
+                        {/* Nama */}
+                        <div className="min-w-0 flex-1">
+
+                          <p
+                            className="font-bold text-slate-800 text-sm break-words line-clamp-2 leading-tight"
+                            title={p.nama}
+                          >
+                            {p.nama || 'Tanpa Nama'}
+                          </p>
+
+                          <p className="text-[10px] text-slate-400 font-mono mt-0.5">
+                            ID: {p.id || '-'}
+                          </p>
+
+                        </div>
+                      </div>
+
+                      {/* Badge */}
+                      <div className="flex-shrink-0 pt-0.5">
+                        {getStatusBadge(p.status)}
+                      </div>
+
                     </div>
 
-                    <div className="flex gap-2">
-                      {p.status === 'Selesai' && (
-                        <button onClick={() => navigate(`/hasil/siswa-detail/${p.student_exam_id || p.id}`)} className="px-3 py-1.5 text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800 rounded-lg transition-colors border border-indigo-100">
-                          Lihat Hasil
-                        </button>
-                      )}
-                      {p.status === 'Terkunci' && (
-                        <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'buka-kunci')} className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 rounded-lg shadow-sm transition-colors">
-                          <Unlock size={14} /> Buka Kunci
-                        </button>
-                      )}
-                      {['Login', 'Mengerjakan'].includes(p.status) && (
-                          <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'reset-login')} className="px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-800 hover:text-white rounded-lg transition-colors">
-                            Reset Device
-                        </button>
-                      )}
+
+                    {/* PROGRESS */}
+                    <div className="space-y-1">
+
+                      <div className="flex justify-between text-[10px] font-bold">
+                        <span className="text-slate-500">
+                          Progress
+                        </span>
+
+                        <span className="text-slate-800">
+                          {progressPct}%
+                        </span>
+                      </div>
+
+                      <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                        <div
+                          className={`
+                            h-full
+                            transition-all
+                            duration-500
+                            ${getStatusProgressBarColor(p.status)}
+                          `}
+                          style={{
+                            width: `${progressPct}%`
+                          }}
+                        />
+                      </div>
+
+                    </div>
+
+                    {/* INFO + ACTION */}
+                    <div className="flex justify-between items-end pt-3 border-t border-slate-100">
+
+                      {/* Informasi */}
+                      <div className="space-y-1">
+
+                        {/* Waktu */}
+                        <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
+                          <Clock size={12} />
+
+                          {p.status === 'Belum Login'
+                            ? 'Belum Mulai'
+                            : displayWaktu}
+                        </div>
+
+                        {/* Terjawab */}
+                        <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
+                          <CheckCircle2 size={12} />
+
+                          {p.terjawab || 0} Terjawab
+                        </div>
+
+                        {/* Waktu Selesai */}
+                        {p.status === 'Selesai' &&
+                          p.waktu_selesai_pengerjaan && (
+                            <div className="text-[9px] text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded font-medium inline-block mt-1">
+                              Selesai:{' '}
+                              {new Date(
+                                p.waktu_selesai_pengerjaan
+                              ).toLocaleString('id-ID', {
+                                dateStyle: 'short',
+                                timeStyle: 'short'
+                              })}
+                            </div>
+                          )}
+                      </div>
+
+                      {/* ACTION BUTTONS */}
+                      <div className="flex flex-wrap justify-end gap-2">
+
+                        {/* LIHAT HASIL */}
+                        {p.status === 'Selesai' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(
+                                `/hasil/siswa-detail/${
+                                  p.student_exam_id || p.id
+                                }`
+                              )
+                            }
+                            className="px-3 py-1.5 text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800 rounded-lg transition-colors border border-indigo-100"
+                          >
+                            Lihat Hasil
+                          </button>
+                        )}
+
+
+                        {/* BUKA KUNCI */}
+                        {p.status === 'Terkunci' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleAksiPeserta(
+                                p.student_exam_id,
+                                p.siswa_id,
+                                'buka-kunci'
+                              )
+                            }
+                            className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 rounded-lg shadow-sm transition-colors"
+                          >
+                            <Unlock size={14} />
+                            Buka Kunci
+                          </button>
+                        )}
+
+
+                        {/* LOGIN / MENGERJAKAN */}
+                        {['Login', 'Mengerjakan'].includes(
+                          p.status
+                        ) && (
+                          <>
+                            {/* Reset Device */}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleAksiPeserta(
+                                  p.student_exam_id,
+                                  p.siswa_id,
+                                  'reset-login'
+                                )
+                              }
+                              className="px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-800 hover:text-white rounded-lg transition-colors"
+                            >
+                              Reset Device
+                            </button>
+
+
+                            {/* PAKSA SELESAI / FORCE FINISH */}
+                            {p.status === 'Mengerjakan' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleAksiPeserta(
+                                    p.student_exam_id,
+                                    p.siswa_id,
+                                    'paksa-selesai'
+                                  )
+                                }
+                                className="px-3 py-1.5 text-xs font-bold bg-amber-100 text-amber-700 hover:bg-amber-600 hover:text-white rounded-lg transition-colors"
+                              >
+                                Paksa Selesai
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-              );
-            }) : (
+                );
+              })
+            ) : (
+
+              /* EMPTY STATE GRID */
               <div className="col-span-full py-10 text-center text-slate-500 bg-white rounded-xl border border-slate-200 font-medium">
-                {searchTerm || kelasFilter ? 'Tidak ada siswa yang sesuai dengan pencarian/filter.' : 'Tidak ada aktivitas ujian pada tanggal yang dipilih.'}
+                {searchTerm || kelasFilter
+                  ? 'Tidak ada siswa yang sesuai dengan pencarian/filter.'
+                  : 'Tidak ada aktivitas ujian pada tanggal yang dipilih.'}
               </div>
             )}
           </div>
         ) : (
+
+          /* TABLE / LIST VIEW */
           <div className="bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
+
+                {/* TABLE HEADER */}
                 <thead className="bg-slate-50 text-xs uppercase text-slate-500 border-b border-slate-200 select-none">
                   <tr>
                     {/* Header Checkbox Massal */}
                     <th className="px-6 py-4 w-[1%]">
-                      <input 
+                      <input
                         type="checkbox"
-                        checked={filteredData.length > 0 && selectedPeserta.length === filteredData.length}
+                        checked={
+                          filteredData.length > 0 &&
+                          selectedPeserta.length ===
+                            filteredData.length
+                        }
                         onChange={handleSelectAll}
                         className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                       />
                     </th>
-                    {/* Header Interaktif Sortir */}
-                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('nama')}>
+
+                    {/* Siswa */}
+                    <th
+                      className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors"
+                      onClick={() => requestSort('nama')}
+                    >
                       Siswa {getSortIcon('nama')}
                     </th>
-                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('status')}>
+
+                    {/* Status */}
+                    <th
+                      className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors"
+                      onClick={() => requestSort('status')}
+                    >
                       Status {getSortIcon('status')}
                     </th>
-                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('progress')}>
+
+                    {/* Progress */}
+                    <th
+                      className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors"
+                      onClick={() => requestSort('progress')}
+                    >
                       Progress {getSortIcon('progress')}
                     </th>
-                    <th className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors" onClick={() => requestSort('waktu')}>
+
+                    {/* Waktu */}
+                    <th
+                      className="px-6 py-4 font-semibold cursor-pointer hover:bg-slate-100 transition-colors"
+                      onClick={() => requestSort('waktu')}
+                    >
                       Waktu / Selesai {getSortIcon('waktu')}
                     </th>
-                    <th className="px-6 py-4 font-semibold text-right">Aksi</th>
+
+                    {/* Aksi */}
+                    <th className="px-6 py-4 font-semibold text-right">
+                      Aksi
+                    </th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {paginatedData.length > 0 ? paginatedData.map((p) => { 
-                      const totalSoal = p.total_soal || p.totalSoal || 1; 
-                      let progressPct = p.terjawab ? Math.round((p.terjawab / totalSoal) * 100) : 0;
-                      if (p.status === 'Selesai' || progressPct > 100) {
-                          progressPct = 100;
-                      }
-                      const displayWaktu = p.status === 'Selesai' ? (p.lama_pengerjaan || 'Selesai') : (p.sisaWaktu || '-');
 
-                      const isChecked = selectedPeserta.some(item => 
-                        (item.student_exam_id ? `exam_${item.student_exam_id}` : `siswa_${item.siswa_id}`) === 
-                        (p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`)
-                      );
+                {/* TABLE BODY */}
+                <tbody className="divide-y divide-slate-100">
+                  {paginatedData.length > 0 ? (
+                    paginatedData.map((p) => {
+                      const totalSoal =
+                        p.total_soal ||
+                        p.totalSoal ||
+                        1;
+                      let progressPct = p.terjawab
+                        ? Math.round(
+                            (p.terjawab / totalSoal) * 100
+                          )
+                        : 0;
+                      if (
+                        p.status === 'Selesai' ||
+                        progressPct > 100
+                      ) {
+                        progressPct = 100;
+                      }
+
+                      const displayWaktu =
+                        p.status === 'Selesai'
+                          ? (p.lama_pengerjaan || 'Selesai')
+                          : (p.sisaWaktu || '-');
+
+                      const pesertaKey =
+                        p.student_exam_id
+                          ? `exam_${p.student_exam_id}`
+                          : `siswa_${p.siswa_id}`;
+
+                      const isChecked =
+                        selectedPeserta.some(
+                          (item) => {
+                            const itemKey =
+                              item.student_exam_id
+                                ? `exam_${item.student_exam_id}`
+                                : `siswa_${item.siswa_id}`;
+                            return itemKey === pesertaKey;
+                          }
+                        );
 
                       return (
-                      <tr key={p.student_exam_id ? `exam_${p.student_exam_id}` : `siswa_${p.siswa_id}`} className={`transition-colors ${isChecked ? 'bg-blue-50/40' : p.status === 'Terkunci' ? 'bg-rose-50/20' : 'hover:bg-slate-50/50'}`}>
-                        {/* Checkbox baris tabel */}
-                        <td className="px-6 py-4 w-[1%]">
-                          <input 
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => handleSelectRow(p)}
-                            className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
-                          />
-                        </td>
-                        <td className="px-6 py-4 flex items-center gap-3">
-                          <div className={`w-8 h-8 rounded-full flex items-center justify-center text-white font-bold text-xs shadow-inner ${getAvatarColor(p.nama)}`}>
-                            {getInitials(p.nama)}
-                          </div>
-                          <div>
-                            <p className="font-bold text-slate-800">{p.nama || 'Tanpa Nama'}</p>
-                            <p className="text-[10px] text-slate-500 font-mono">{p.id || '-'}</p>
-                          </div>
-                        </td>
-                        <td className="px-6 py-4 whitespace-nowrap w-[1%]">{getStatusBadge(p.status)}</td>
-                        <td className="px-6 py-4">
-                          <div className="flex items-center gap-2">
-                            <div className="w-24 h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div className={`h-full transition-all duration-500 ${getStatusProgressBarColor(p.status)}`} style={{ width: `${progressPct}%` }}></div>
+                        <tr
+                          key={pesertaKey}
+                          className={`
+                            transition-colors
+                            ${
+                              isChecked
+                                ? 'bg-blue-50/40'
+                                : p.status === 'Terkunci'
+                                ? 'bg-rose-50/20'
+                                : 'hover:bg-slate-50/50'
+                            }
+                          `}
+                        >
+                          {/* CHECKBOX */}
+                          <td className="px-6 py-4 w-[1%]">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() =>
+                                handleSelectRow(p)
+                              }
+                              className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                            />
+                          </td>
+
+                          {/* SISWA */}
+                          <td className="px-6 py-4">
+                            <div className="flex items-center gap-3">
+                              <div
+                                className={`
+                                  w-8 h-8
+                                  rounded-full
+                                  flex
+                                  items-center
+                                  justify-center
+                                  text-white
+                                  font-bold
+                                  text-xs
+                                  shadow-inner
+                                  ${getAvatarColor(p.nama)}
+                                `}
+                              >
+                                {getInitials(p.nama)}
+                              </div>
+                              <div>
+                                <p className="font-bold text-slate-800">
+                                  {p.nama || 'Tanpa Nama'}
+                                </p>
+
+                                <p className="text-[10px] text-slate-500 font-mono">
+                                  {p.id || '-'}
+                                </p>
+
+                              </div>
                             </div>
-                            <span className="text-xs font-bold text-slate-700">{progressPct}%</span>
-                          </div>
-                        </td>
-                        <td className="px-6 py-4 font-mono text-xs text-slate-600">
-                          <div>{displayWaktu}</div>
-                          {p.status === 'Selesai' && p.waktu_selesai_pengerjaan && (
-                            <div className="text-[10px] text-slate-400 mt-0.5">
-                              {new Date(p.waktu_selesai_pengerjaan).toLocaleString('id-ID', { dateStyle: 'short', timeStyle: 'short' })}
+                          </td>
+
+                          {/* STATUS */}
+                          <td className="px-6 py-4 whitespace-nowrap w-[1%]">
+                            {getStatusBadge(p.status)}
+                          </td>
+
+                          {/* PROGRESS */}
+                          <td className="px-6 py-4">
+                            <div className="flex items-center gap-2">
+                              <div className="w-24 h-2 bg-slate-100 rounded-full overflow-hidden">
+                                <div
+                                  className={`
+                                    h-full
+                                    transition-all
+                                    duration-500
+                                    ${getStatusProgressBarColor(
+                                      p.status
+                                    )}
+                                  `}
+                                  style={{
+                                    width: `${progressPct}%`
+                                  }}
+                                />
+                              </div>
+                              <span className="text-xs font-bold text-slate-700">
+                                {progressPct}%
+                              </span>
                             </div>
-                          )}
-                        </td>
-                        <td className="px-6 py-4 text-right">
-                          <div className="flex justify-end gap-2">
-                            {p.status === 'Selesai' && (
-                              <button onClick={() => navigate(`/hasil/siswa-detail/${p.student_exam_id || p.id}`)} className="px-3 py-1.5 text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800 rounded-lg transition-colors border border-indigo-100">
-                                Lihat Hasil
-                              </button>
-                            )}
-                            {p.status === 'Terkunci' && (
-                              <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'buka-kunci')} className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 rounded-lg shadow-sm transition-colors">
-                                <Unlock size={14} /> Buka Kunci
-                              </button>
-                            )}
-                            {['Login', 'Mengerjakan'].includes(p.status) && (
-                              <button onClick={() => handleAksiPeserta(p.student_exam_id, p.siswa_id, 'reset-login')} className="px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-800 hover:text-white rounded-lg transition-colors">
-                                Reset Device
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                      )
-                  }) : (
+                          </td>
+
+                          {/* WAKTU */}
+                          <td className="px-6 py-4 font-mono text-xs text-slate-600">
+                            <div>
+                              {displayWaktu}
+                            </div>
+                            {p.status === 'Selesai' &&
+                              p.waktu_selesai_pengerjaan && (
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {new Date(
+                                    p.waktu_selesai_pengerjaan
+                                  ).toLocaleString('id-ID', {
+                                    dateStyle: 'short',
+                                    timeStyle: 'short'
+                                  })}
+                                </div>
+                              )}
+                          </td>
+
+                          {/* ACTION */}
+                          <td className="px-6 py-4 text-right">
+                            <div className="flex justify-end gap-2 flex-wrap">
+                              {/* LIHAT HASIL */}
+                              {p.status === 'Selesai' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    navigate(
+                                      `/hasil/siswa-detail/${
+                                        p.student_exam_id || p.id
+                                      }`
+                                    )
+                                  }
+                                  className="px-3 py-1.5 text-xs font-bold bg-indigo-50 text-indigo-600 hover:bg-indigo-100 hover:text-indigo-800 rounded-lg transition-colors border border-indigo-100"
+                                >
+                                  Lihat Hasil
+                                </button>
+                              )}
+
+                              {/* BUKA KUNCI */}
+                              {p.status === 'Terkunci' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleAksiPeserta(
+                                      p.student_exam_id,
+                                      p.siswa_id,
+                                      'buka-kunci'
+                                    )
+                                  }
+                                  className="flex items-center gap-1 px-3 py-1.5 text-xs font-bold bg-rose-600 text-white hover:bg-rose-700 rounded-lg shadow-sm transition-colors"
+                                >
+                                  <Unlock size={14} />
+                                  Buka Kunci
+                                </button>
+                              )}
+
+                              {/* LOGIN / MENGERJAKAN */}
+                              {[
+                                'Login',
+                                'Mengerjakan'
+                              ].includes(p.status) && (
+                                <>
+                                  {/* Reset Device */}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAksiPeserta(
+                                        p.student_exam_id,
+                                        p.siswa_id,
+                                        'reset-login'
+                                      )
+                                    }
+                                    className="px-3 py-1.5 text-xs font-bold bg-slate-100 text-slate-700 hover:bg-slate-800 hover:text-white rounded-lg transition-colors"
+                                  >
+                                    Reset Device
+                                  </button>
+
+                                  {/* PAKSA SELESAI / FORCE FINISH */}
+                                  {p.status === 'Mengerjakan' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleAksiPeserta(
+                                          p.student_exam_id,
+                                          p.siswa_id,
+                                          'paksa-selesai'
+                                        )
+                                      }
+                                      className="px-3 py-1.5 text-xs font-bold bg-amber-100 text-amber-700 hover:bg-amber-600 hover:text-white rounded-lg transition-colors"
+                                    >
+                                      Paksa Selesai
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    
+                    /* EMPTY STATE TABLE */
                     <tr>
-                      <td colSpan="6" className="px-6 py-10 text-center text-slate-500 font-medium">
-                         {searchTerm || kelasFilter ? 'Tidak ada siswa yang sesuai dengan pencarian/filter.' : 'Tidak ada aktivitas ujian pada tanggal yang dipilih.'}
+                      <td
+                        colSpan="6"
+                        className="px-6 py-10 text-center text-slate-500 font-medium"
+                      >
+                        {searchTerm || kelasFilter
+                          ? 'Tidak ada siswa yang sesuai dengan pencarian/filter.'
+                          : 'Tidak ada aktivitas ujian pada tanggal yang dipilih.'}
                       </td>
                     </tr>
                   )}

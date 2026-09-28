@@ -1,4 +1,5 @@
 const { getDashboardStats } = require('../utils/statsHelper');
+const { insertExamLog } = require('../utils/logger');
 const db = require('../config/db');
 
 // --- API PENAMPIL TOKEN (Task 3) ---
@@ -147,9 +148,186 @@ const getDashboardAdmin = async (req, res) => {
     }
 };
 
+// ============================================================================
+// FUNGSI ADMIN: PAKSA SELESAI UJIAN (FORCE FINISH WITH SCORE CALCULATION)
+// ============================================================================
+const forceFinishUjian = async (req, res) => {
+    const { student_exam_id, siswa_id } = req.body;
+
+    if (!student_exam_id || !siswa_id) {
+        return res.status(400).json({ success: false, message: 'ID Ujian dan ID Siswa wajib dikirim.' });
+    }
+
+    const connection = await db.getConnection();
+
+    try {
+        // 1. Cek Sesi Ujian Siswa
+        const [examSession] = await connection.query(
+            `SELECT se.*, e.id AS exam_id 
+             FROM student_exams se 
+             JOIN exams e ON se.exam_id = e.id
+             WHERE se.id = ? AND se.siswa_id = ?`,
+            [student_exam_id, siswa_id]
+        );
+
+        if (examSession.length === 0) {
+            return res.status(404).json({ success: false, message: 'Sesi ujian siswa tidak ditemukan.' });
+        }
+
+        if (examSession[0].status === 'Selesai') {
+            return res.status(400).json({ success: false, message: 'Ujian siswa ini sudah dalam status Selesai.' });
+        }
+
+        await connection.beginTransaction();
+
+        // 2. Ambil Lembar Jawaban & Detail Soal
+        const [dataPenilaian] = await connection.query(`
+            SELECT sa.id AS answer_id, sa.question_id, sa.opsi_id AS jawaban_siswa_pg, sa.jawaban_matching AS jawaban_siswa_mj,
+                   q.tipe_soal AS question_type, q.bobot
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = ?
+        `, [student_exam_id]);
+
+        let totalPoinSiswa = 0;
+        let totalPoinMaksimal = 0;
+
+        // 3. Kalkulasi Nilai per Soal (Persis seperti studentExamController.js)
+        for (const item of dataPenilaian) {
+            let poinSoal = 0;
+            const bobot = item.bobot || 1; 
+            totalPoinMaksimal += bobot;
+            const type = item.question_type ? item.question_type.toLowerCase() : '';
+
+            // --- A. OPSI PILIHAN GANDA / BENAR SALAH ---
+            if (['pg', 'bs', 'pilihan_ganda', 'benar_salah'].includes(type)) {
+                const [kunciPG] = await connection.query(
+                    'SELECT id FROM question_options WHERE question_id = ? AND is_correct = 1 LIMIT 1', 
+                    [item.question_id]
+                );
+                
+                const kunciBenar = kunciPG.length > 0 ? kunciPG[0].id : null;
+                if (item.jawaban_siswa_pg == kunciBenar && kunciBenar !== null) {
+                    poinSoal = bobot;
+                }
+            } 
+            // --- B. OPSI MENJODOHKAN (MATCHING) ---
+            else if (['mj', 'menjodohkan', 'matching'].includes(type)) {
+                const [kunciMJ] = await connection.query(
+                    'SELECT kunci_kiri, kunci_kanan FROM question_matchings WHERE question_id = ?', 
+                    [item.question_id]
+                );
+                
+                try {
+                    const strip = (str) => str ? String(str).replace(/<[^>]*>?/gm, '').trim() : '';
+                    const kunciArray = kunciMJ.map(k => `\({strip(k.kunci_kiri)}:\){strip(k.kunci_kanan)}`);
+                    
+                    const jawabanSiswaStr = item.jawaban_siswa_mj ? String(item.jawaban_siswa_mj) : '';
+                    if (jawabanSiswaStr) {
+                        const jawabSiswaArray = jawabanSiswaStr.split('|').map(j => j.trim());
+
+                        if (kunciArray.length > 0 && jawabSiswaArray.length > 0) {
+                            let benar = 0;
+                            jawabSiswaArray.forEach(j => { 
+                                if (kunciArray.includes(j)) benar++; 
+                            });
+                            poinSoal = (benar / kunciArray.length) * bobot; 
+                        }
+                    }
+                } catch (e) { 
+                    console.error("❌ Format jawaban matching error saat force finish:", e);
+                    poinSoal = 0; 
+                }
+            }
+
+            // Update poin per butir soal
+            const isCorrect = poinSoal === bobot ? 1 : 0;
+            await connection.query(
+                'UPDATE student_answers SET is_correct = ?, score = ? WHERE id = ?', 
+                [isCorrect, poinSoal, item.answer_id]
+            );
+            
+            totalPoinSiswa += poinSoal;
+        }
+
+        // 4. Hitung Nilai Akhir & Struk Receipt
+        let nilaiAkhir = totalPoinMaksimal > 0 ? (totalPoinSiswa / totalPoinMaksimal) * 100 : 0;
+        const receiptCode = 'RCP-' + Date.now() + Math.floor(Math.random() * 1000);
+
+        // 5. Update Status Ujian menjadi 'Selesai'
+        await connection.query(
+            `UPDATE student_exams 
+             SET status = 'Selesai', waktu_selesai_pengerjaan = NOW(), nilai_akhir = ?, receipt_code = ? 
+             WHERE id = ?`,
+            [nilaiAkhir.toFixed(2), receiptCode, student_exam_id]
+        );
+
+        await connection.commit();
+
+        // 6. Ambil Nama Siswa & Catat ke Exam Logs
+        const [siswaRows] = await connection.query('SELECT nama FROM users_siswa WHERE id = ?', [siswa_id]);
+        const namaSiswa = siswaRows.length > 0 ? siswaRows[0].nama : 'Siswa';
+        
+        await insertExamLog(
+            siswa_id, 
+            examSession[0].exam_id, 
+            'ADMIN_ACTION', 
+            `Ujian dihentikan paksa oleh Admin (Siswa: \({namaSiswa} | Nilai:\){nilaiAkhir.toFixed(2)})`
+        );
+
+        // 7. Socket.io Events
+        const io = req.app.get('io');
+        if (io) {
+            // A. Tendang/Selesaikan UI Siswa secara realtime
+            io.emit('exam:force_finished', { 
+                siswa_id: siswa_id, 
+                student_exam_id: student_exam_id 
+            }); 
+
+            // B. Update Dashboard & Live Monitoring Admin
+            const dashboardData = await getDashboardStats(connection);
+            if (dashboardData) {
+                io.emit('dashboard:update', dashboardData);
+                io.emit('stats:update', dashboardData.stats);
+            }
+
+            io.emit('peserta:update', { 
+                id: siswa_id.toString(), 
+                status: 'Selesai',
+                progress: 100,
+                sisaWaktu: '-'
+            }); 
+
+            const timeNow = new Date().toLocaleTimeString('en-US', { hour12: true, hour: '2-digit', minute: '2-digit' });
+            io.emit('log:new', {
+                id: Date.now(),
+                type: 'warning',
+                text: `Admin menghentikan ujian ${namaSiswa} secara paksa.`,
+                time: timeNow
+            });
+
+            io.emit('stats:refresh');
+        }
+
+        return res.json({ 
+            success: true, 
+            message: `Ujian \({namaSiswa} berhasil dihentikan secara paksa. Nilai (\){nilaiAkhir.toFixed(2)}) berhasil tersimpan.`,
+            data: { nilai_akhir: nilaiAkhir.toFixed(2), receipt_code: receiptCode }
+        });
+
+    } catch (error) {
+        if (connection && connection.rollback) await connection.rollback();
+        console.error('❌ Error di forceFinishUjian:', error);
+        return res.status(500).json({ success: false, message: 'Terjadi kesalahan server saat memaksa selesai ujian.' });
+    } finally {
+        if (connection) connection.release();
+    }
+};
+
 module.exports = { 
     getCurrentTokens, 
     resetSiswaUjian, 
     getDashboardAdmin,
-    resetLoginDevice
+    resetLoginDevice,
+    forceFinishUjian // 🔥 Tambahkan ini di sini
 };
