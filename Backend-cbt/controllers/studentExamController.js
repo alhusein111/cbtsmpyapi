@@ -127,13 +127,13 @@ const mulaiUjian = async (req, res) => {
         const newId = resHeader.insertId;
  
         const [questions] = await connection.query(
-            'SELECT id FROM questions WHERE subject_id = ?',
-            [subjectId]
+            'SELECT id FROM questions WHERE exam_id = ?',
+            [exam_id]
         );
 
         if (questions.length === 0) {
             await connection.rollback();
-            return res.status(404).json({ success: false, message: 'Bank soal untuk mapel ini masih kosong!' });
+            return res.status(404).json({ success: false, message: 'Bank soal untuk jadwal ujian ini masih kosong!' });
         }
 
         const shuffled = shuffleArray(questions);

@@ -5,31 +5,142 @@ import Topbar from '../components/Topbar';
 
 const MainLayout = () => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
-  const toggleSidebar = () => setIsSidebarOpen(!isSidebarOpen);
+
+  // =========================================================
+  // CEK ROLE USER
+  // =========================================================
+  let userRole = localStorage.getItem('role');
+
+  // Fallback dari localStorage "user"
+  if (!userRole) {
+    const userString = localStorage.getItem('user');
+
+    if (userString) {
+      try {
+        const userData = JSON.parse(userString);
+        userRole = userData?.role;
+      } catch (error) {
+        console.error('Gagal membaca data user:', error);
+      }
+    }
+  }
+
+  const finalRole = userRole
+    ? String(userRole).replace(/['"]/g, '').toLowerCase()
+    : '';
+
+  // =========================================================
+  // SISWA TIDAK MENGGUNAKAN SIDEBAR
+  // =========================================================
+  const isStudent = finalRole === 'siswa';
+
+  // =========================================================
+  // SIDEBAR HANDLERS
+  // =========================================================
+  const toggleSidebar = () => {
+    setIsSidebarOpen((prev) => !prev);
+  };
+
+  const closeSidebar = () => {
+    setIsSidebarOpen(false);
+  };
 
   return (
-    <div className="flex h-screen bg-background overflow-hidden print:block print:h-auto print:overflow-visible print:bg-white">
-      
-      <Sidebar isOpen={isSidebarOpen} />
+    <div
+      className="
+        flex
+        min-h-screen
+        overflow-hidden
+        bg-surface
+        print:block
+        print:min-h-0
+        print:overflow-visible
+      "
+    >
 
-      <div className="flex-1 flex flex-col md:ml-65 h-screen overflow-hidden print:block print:h-auto print:overflow-visible print:m-0">
-        
-        <Topbar toggleSidebar={toggleSidebar} />
+      {/* =====================================================
+          SIDEBAR ADMIN / NON-SISWA
+      ===================================================== */}
+      {!isStudent && (
+        <Sidebar
+          isOpen={isSidebarOpen}
+          onClose={closeSidebar}
+        />
+      )}
 
-        <main className="flex-1 overflow-y-auto p-6 bg-surface-container-low print:block print:h-auto print:overflow-visible print:p-0 print:bg-white">
-          <div className="max-w-7xl mx-auto print:max-w-none print:m-0">
-             <Outlet />
+      {/* =====================================================
+          MOBILE OVERLAY
+          Hanya untuk user yang menggunakan Sidebar
+      ===================================================== */}
+      {!isStudent && isSidebarOpen && (
+        <div
+          className="
+            fixed
+            inset-0
+            z-40
+            bg-black/40
+            md:hidden
+            print:hidden
+          "
+          onClick={closeSidebar}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* =====================================================
+          MAIN AREA
+      ===================================================== */}
+      <div
+        className={`
+          flex
+          min-w-0
+          flex-1
+          flex-col
+          min-h-screen
+          overflow-hidden
+          print:block
+          print:min-h-0
+          print:overflow-visible
+
+          ${isStudent ? '' : 'md:ml-64'}
+        `}
+      >
+
+        {/* ===================================================
+            TOPBAR
+            Siswa tetap punya Topbar,
+            tetapi tanpa tombol Sidebar
+        =================================================== */}
+        <Topbar
+          toggleSidebar={isStudent ? undefined : toggleSidebar}
+          showMenu={!isStudent}
+        />
+
+        {/* ===================================================
+            CONTENT
+        =================================================== */}
+        <main
+          className="
+            min-w-0
+            flex-1
+            overflow-y-auto
+            bg-surface
+            p-4
+            sm:p-6
+            print:block
+            print:h-auto
+            print:overflow-visible
+            print:bg-white
+            print:p-0
+          "
+        >
+          <div className="mx-auto w-full max-w-7xl print:max-w-none">
+            <Outlet />
           </div>
         </main>
+
       </div>
 
-      {/* Overlay untuk Mobile ketika Sidebar Terbuka */}
-      {isSidebarOpen && (
-        <div 
-          className="fixed inset-0 bg-black/50 z-40 md:hidden print:hidden"
-          onClick={toggleSidebar}
-        ></div>
-      )}
     </div>
   );
 };
