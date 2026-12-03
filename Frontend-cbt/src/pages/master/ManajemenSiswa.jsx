@@ -1,30 +1,23 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
-  Plus, Download, Filter, Edit, Trash2, 
-  Users, CheckCircle, MoreHorizontal, XCircle, Search,
-  Upload, FileSpreadsheet, ChevronLeft, ChevronRight, BarChart2,
-  CheckSquare, ArrowUpDown, ArrowUp, ArrowDown, RefreshCcw, GraduationCap
+  Download, Edit, Trash2, Users, CheckCircle, MoreHorizontal, XCircle, Search,
+  Upload, FileSpreadsheet, ChevronLeft, ChevronRight, CheckSquare, 
+  ArrowUpDown, ArrowUp, ArrowDown, RefreshCcw, GraduationCap, Loader2, CheckCircle2
 } from 'lucide-react';
-
-// Import SweetAlert2 dan Sonner
 import Swal from 'sweetalert2';
 import { toast } from 'sonner';
+import * as XLSX from 'xlsx';
 
 import Button from '../../components/Button';
 import Modal from '../../components/Modal'; 
-
-// Import file axiosConfig kita
 import api from '../../api/axiosConfig'; 
-
-// Import fungsi pembuat template Excel untuk siswa
 import { downloadTemplateSiswa } from '../../utils/excelTemplates';
 
 const ENDPOINT = '/api/siswa'; 
 
 const ManajemenSiswa = () => {
-  // 🔥 AMBIL DATA ROLE DARI LOCALSTORAGE
   const currentUser = JSON.parse(localStorage.getItem('user')) || {};
-  const userRole = currentUser.role?.toLowerCase() || 'guru'; // Default ke guru agar aman
+  const userRole = currentUser.role?.toLowerCase() || 'guru';
 
   // ==========================================
   // 1. STATE DATA
@@ -32,8 +25,6 @@ const ManajemenSiswa = () => {
   const [siswa, setSiswa] = useState([]);
   const [isLoading, setIsLoading] = useState(false);
   const [classes, setClasses] = useState([]);
-  
-  // 🔥 NEW: State isSubmitting untuk mencegah double submit
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // STATE MODALS & FORM
@@ -42,18 +33,22 @@ const ManajemenSiswa = () => {
   const [isEditMode, setIsEditMode] = useState(false);
   const [editId, setEditId] = useState(null);
   const [formData, setFormData] = useState({
-    nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0, status_akademik: 'Aktif'
+    nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0, status: 'Aktif'
   });
   const [importFile, setImportFile] = useState(null);
+
+  // STATE ANIMASI IMPORT
+  const [importStage, setImportStage] = useState('idle'); // 'idle' | 'uploading' | 'syncing' | 'done'
+  const [importProgress, setImportProgress] = useState(0);
+  const progressTimerRef = useRef(null);
 
   // STATE PENCARIAN, FILTER, PAGINASI, SORTIR
   const [searchTerm, setSearchTerm] = useState('');
   const [filterKelas, setFilterKelas] = useState('Semua Kelas');
-  const [filterStatus, setFilterStatus] = useState('Semua Status'); // 🔥 NEW: Filter Status
+  const [filterStatus, setFilterStatus] = useState('Aktif'); // Default tampilkan siswa Aktif, bisa diubah ke Semua / Lulus / Keluar
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(10);
   
-  // 🔥 STATE SORTIR (PENGURUTAN TABEL)
   const [sortConfig, setSortConfig] = useState({ key: null, direction: 'asc' });
 
   // STATE CHECKBOX / BULK ACTIONS
@@ -87,9 +82,11 @@ const ManajemenSiswa = () => {
   useEffect(() => {
     fetchSiswa();
     fetchClasses(); 
+    return () => {
+      if (progressTimerRef.current) clearInterval(progressTimerRef.current);
+    };
   }, []);
 
-  // Reset ke halaman 1 dan kosongkan checkbox jika filter berubah
   useEffect(() => {
     setCurrentPage(1);
     setSelectedSiswa([]); 
@@ -99,8 +96,6 @@ const ManajemenSiswa = () => {
   // ==========================================
   // 3. LOGIKA FILTER, SORTIR & PAGINASI
   // ==========================================
-
-  // A. Filter (Pencarian, Kelas & Status Akademik)
   const filteredSiswa = useMemo(() => {
     return siswa.filter(item => {
       const matchSearch = (item.nama?.toLowerCase() || '').includes(searchTerm.toLowerCase()) ||
@@ -115,7 +110,7 @@ const ManajemenSiswa = () => {
 
       let matchStatus = true;
       if (filterStatus !== 'Semua Status') {
-        const itemStatus = item.status_akademik || 'Aktif'; // Default ke aktif jika kosong
+        const itemStatus = item.status || item.status_akademik || 'Aktif';
         matchStatus = itemStatus === filterStatus;
       }
 
@@ -123,15 +118,13 @@ const ManajemenSiswa = () => {
     });
   }, [siswa, searchTerm, filterKelas, filterStatus]);
 
-  // B. Sortir (Pengurutan Data)
   const sortedSiswa = useMemo(() => {
     let sortableItems = [...filteredSiswa];
     if (sortConfig.key !== null) {
       sortableItems.sort((a, b) => {
-        let aValue = a[sortConfig.key] || '';
-        let bValue = b[sortConfig.key] || '';
+        let aValue = a[sortConfig.key] ?? '';
+        let bValue = b[sortConfig.key] ?? '';
 
-        // Deteksi angka untuk sorting yang benar
         if (!isNaN(aValue) && !isNaN(bValue) && aValue !== '' && bValue !== '') {
           aValue = Number(aValue);
           bValue = Number(bValue);
@@ -148,10 +141,9 @@ const ManajemenSiswa = () => {
     return sortableItems;
   }, [filteredSiswa, sortConfig]);
 
-  // C. Paginasi (Potong Data sesuai limit halaman)
   const totalItems = sortedSiswa.length;
   const isAll = itemsPerPage === 'all';
-  const totalPages = isAll ? 1 : Math.ceil(totalItems / itemsPerPage);
+  const totalPages = isAll ? 1 : (Math.ceil(totalItems / itemsPerPage) || 1);
   const startIndex = isAll ? 0 : (currentPage - 1) * itemsPerPage;
   const endIndex = isAll ? totalItems : Math.min(startIndex + itemsPerPage, totalItems);
   const currentItems = sortedSiswa.slice(startIndex, endIndex);
@@ -171,13 +163,11 @@ const ManajemenSiswa = () => {
     return <ArrowDown size={14} className="text-blue-600 inline ml-1" />;
   };
 
-  // 🔥 NEW: Fungsi Render Badge Status Akademik
-  const renderStatusBadge = (status) => {
-    const stat = status || 'Aktif';
+  const renderStatusBadge = (statusVal) => {
+    const stat = statusVal || 'Aktif';
     switch(stat) {
       case 'Aktif': return <span className="bg-emerald-100 text-emerald-700 px-3 py-1 text-xs font-semibold rounded-full border border-emerald-200">AKTIF</span>;
       case 'Lulus': return <span className="bg-blue-100 text-blue-700 px-3 py-1 text-xs font-semibold rounded-full border border-blue-200">LULUS</span>;
-      case 'Pindah': return <span className="bg-amber-100 text-amber-700 px-3 py-1 text-xs font-semibold rounded-full border border-amber-200">PINDAH</span>;
       case 'Keluar': return <span className="bg-rose-100 text-rose-700 px-3 py-1 text-xs font-semibold rounded-full border border-rose-200">KELUAR</span>;
       default: return <span className="bg-slate-100 text-slate-700 px-3 py-1 text-xs font-semibold rounded-full border border-slate-200">{stat.toUpperCase()}</span>;
     }
@@ -197,41 +187,47 @@ const ManajemenSiswa = () => {
 
   const handleBulkDelete = async () => {
     const result = await Swal.fire({
-      title: `Hapus ${selectedSiswa.length} Siswa?`,
-      text: "Data yang dihapus tidak bisa dikembalikan!",
+      title: `Nonaktifkan (Keluar) ${selectedSiswa.length} Siswa?`,
+      text: "Status akademik siswa akan diubah menjadi Keluar (riwayat nilai tetap aman).",
       icon: 'warning',
       showCancelButton: true,
       confirmButtonColor: '#ef4444', cancelButtonColor: '#64748b',
-      confirmButtonText: 'Ya, Hapus Massal!', cancelButtonText: 'Batal'
+      confirmButtonText: 'Ya, Ubah ke Keluar!', cancelButtonText: 'Batal'
     });
 
     if (result.isConfirmed) {
-      const toastId = toast.loading('Sedang menghapus data massal...');
+      const toastId = toast.loading('Sedang memperbarui data massal...');
       try {
         await Promise.all(selectedSiswa.map(id => api.delete(`${ENDPOINT}/${id}`)));
-        toast.success(`${selectedSiswa.length} data siswa berhasil dihapus!`, { id: toastId });
+        toast.success(`${selectedSiswa.length} siswa berhasil diubah statusnya menjadi Keluar!`, { id: toastId });
         setSelectedSiswa([]); fetchSiswa(); 
-      } catch (error) { toast.error('Gagal menghapus beberapa atau semua data!', { id: toastId }); }
+      } catch (error) { toast.error('Gagal memproses beberapa atau semua data!', { id: toastId }); }
     }
   };
 
-  const handleBulkStatusUpdate = async (newStatus) => {
-    const actionText = newStatus === 1 ? 'Nonaktifkan' : 'Aktifkan';
+  const handleBulkStatusUpdate = async (newLocked) => {
+    const actionText = newLocked === 1 ? 'Kunci Akun' : 'Aktifkan Akun & Status';
     const result = await Swal.fire({
-      title: `${actionText} ${selectedSiswa.length} Siswa?`,
-      text: `Status siswa terpilih akan diubah menjadi ${actionText.toLowerCase()}.`,
+      title: `${actionText} (${selectedSiswa.length} Siswa)?`,
+      text: newLocked === 0 
+        ? "Status akademik siswa terpilih juga akan dikembalikan menjadi Aktif."
+        : "Akun siswa terpilih akan dikunci sementara.",
       icon: 'question',
       showCancelButton: true,
-      confirmButtonColor: newStatus === 1 ? '#ef4444' : '#10b981', cancelButtonColor: '#64748b',
-      confirmButtonText: `Ya, ${actionText}!`, cancelButtonText: 'Batal'
+      confirmButtonColor: newLocked === 1 ? '#ef4444' : '#10b981', cancelButtonColor: '#64748b',
+      confirmButtonText: `Ya, Lanjutkan!`, cancelButtonText: 'Batal'
     });
 
     if (result.isConfirmed) {
-      const toastId = toast.loading(`Sedang memproses ${actionText.toLowerCase()} massal...`);
+      const toastId = toast.loading(`Sedang memproses ${selectedSiswa.length} siswa...`);
       try {
         await Promise.all(selectedSiswa.map(id => {
           const existingData = siswa.find(s => s.id === id);
-          return api.put(`${ENDPOINT}/${id}`, { ...existingData, is_locked: newStatus });
+          return api.put(`${ENDPOINT}/${id}`, { 
+            ...existingData, 
+            is_locked: newLocked,
+            status: newLocked === 0 ? 'Aktif' : (existingData.status || 'Aktif')
+          });
         }));
         toast.success(`${selectedSiswa.length} akun siswa berhasil diperbarui!`, { id: toastId });
         setSelectedSiswa([]); fetchSiswa(); 
@@ -239,11 +235,10 @@ const ManajemenSiswa = () => {
     }
   };
 
-  // 🔥 NEW: Fungsi Bulk Action "Luluskan"
   const handleBulkLuluskan = async () => {
     const result = await Swal.fire({
       title: `Luluskan ${selectedSiswa.length} Siswa?`,
-      text: "Siswa akan diluluskan dan akun otomatis dinonaktifkan.",
+      text: "Status akademik siswa diubah menjadi Lulus dan akun otomatis dikunci.",
       icon: 'question',
       showCancelButton: true,
       confirmButtonColor: '#3b82f6', cancelButtonColor: '#64748b',
@@ -255,8 +250,7 @@ const ManajemenSiswa = () => {
       try {
         await Promise.all(selectedSiswa.map(id => {
           const existingData = siswa.find(s => s.id === id);
-          // Set status_akademik = Lulus dan is_locked = 1 (Terkunci/Non-aktif)
-          return api.put(`${ENDPOINT}/${id}`, { ...existingData, status_akademik: 'Lulus', is_locked: 1 });
+          return api.put(`${ENDPOINT}/${id}`, { ...existingData, status: 'Lulus', is_locked: 1 });
         }));
         toast.success(`${selectedSiswa.length} siswa berhasil diluluskan!`, { id: toastId });
         setSelectedSiswa([]); fetchSiswa(); 
@@ -310,7 +304,7 @@ const ManajemenSiswa = () => {
   };
 
   // ==========================================
-  // 6. HANDLERS NORMAL (CRUD & RESET)
+  // 6. HANDLERS NORMAL (CRUD, EXPORT & IMPORT)
   // ==========================================
   const handleResetDevice = async (id) => {
     const result = await Swal.fire({
@@ -333,14 +327,22 @@ const ManajemenSiswa = () => {
     }
   };
 
-  // 🔥 PERBAIKAN: handleChange parsing angka otomatis
   const handleChange = (e) => {
     const { name, value } = e.target;
     let parsedValue = value;
     
-    // Ubah ke tipe Number khusus dropdown angka
     if (name === 'class_id' || name === 'is_locked') {
       parsedValue = Number(value);
+    }
+
+    // Jika status akademik diubah ke Keluar/Lulus, otomatis set kunci akun = 1; jika Aktif, buka kunci = 0
+    if (name === 'status') {
+      setFormData(prev => ({
+        ...prev,
+        status: value,
+        is_locked: value === 'Aktif' ? 0 : 1
+      }));
+      return;
     }
     
     setFormData({ ...formData, [name]: parsedValue });
@@ -348,7 +350,7 @@ const ManajemenSiswa = () => {
 
   const handleOpenAdd = () => {
     setIsEditMode(false);
-    setFormData({ nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0, status_akademik: 'Aktif' });
+    setFormData({ nis: '', nisn: '', no_peserta: '', nama: '', class_id: '', is_locked: 0, status: 'Aktif' });
     setIsModalFormOpen(true);
   };
 
@@ -362,14 +364,14 @@ const ManajemenSiswa = () => {
       nama: item.nama, 
       class_id: item.class_id, 
       is_locked: item.is_locked || 0,
-      status_akademik: item.status_akademik || 'Aktif'
+      status: item.status || item.status_akademik || 'Aktif'
     });
     setIsModalFormOpen(true);
   };
 
   const handleSubmitForm = async (e) => {
     e.preventDefault();
-    if (isSubmitting) return; // Mencegah double click
+    if (isSubmitting) return;
     setIsSubmitting(true);
     
     try {
@@ -379,7 +381,8 @@ const ManajemenSiswa = () => {
 
       if (response.data.success) {
         toast.success(response.data.message || 'Data siswa berhasil disimpan!');
-        setIsModalFormOpen(false); fetchSiswa(); 
+        setIsModalFormOpen(false); 
+        fetchSiswa(); 
       } else toast.error(response.data.message || 'Gagal menyimpan data siswa.');
     } catch (error) { 
       toast.error(error.response?.data?.message || 'Terjadi kesalahan pada server!'); 
@@ -390,46 +393,117 @@ const ManajemenSiswa = () => {
 
   const handleDelete = async (id) => {
     const result = await Swal.fire({
-      title: 'Yakin ingin menghapus?', text: "Data tidak bisa dikembalikan!", icon: 'warning',
+      title: 'Nonaktifkan Siswa (Keluar)?', 
+      text: "Status siswa akan diubah menjadi Keluar (dapat diaktifkan kembali melalui filter status Keluar).", 
+      icon: 'warning',
       showCancelButton: true, confirmButtonColor: '#ef4444', cancelButtonColor: '#64748b',
-      confirmButtonText: 'Ya, Hapus!', cancelButtonText: 'Batal'
+      confirmButtonText: 'Ya, Ubah ke Keluar!', cancelButtonText: 'Batal'
     });
 
     if (result.isConfirmed) {
       try {
         const response = await api.delete(`${ENDPOINT}/${id}`);
-        if (response.data.success) { toast.success('Data dihapus!'); fetchSiswa(); }
-      } catch (error) { toast.error('Gagal menghapus data!'); }
+        if (response.data.success) { toast.success(response.data.message || 'Status diubah ke Keluar!'); fetchSiswa(); }
+      } catch (error) { toast.error('Gagal memperbarui status siswa!'); }
     }
+  };
+
+  // Export Excel sesuai format Template Import agar mudah ganti No Peserta lalu Import ulang
+  const handleExportExcel = () => {
+    if (sortedSiswa.length === 0) return toast.warning('Tidak ada data siswa untuk diexport.');
+    try {
+      const rows = sortedSiswa.map(s => ({
+        'NIS': s.nis || '',
+        'NISN': s.nisn || '',
+        'No Peserta': s.no_peserta || '',
+        'Nama Siswa': s.nama || '',
+        'Kelas': s.nama_kelas || '',
+        'Status (0=Aktif, 1=Terkunci)': s.is_locked ? 1 : 0,
+        'Status Akademik': s.status || 'Aktif'
+      }));
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Data_Siswa');
+      XLSX.writeFile(wb, `Data_Siswa_${filterStatus.replace(/\s+/g, '_')}.xlsx`);
+      toast.success('File Excel data siswa berhasil diunduh!');
+    } catch (err) {
+      toast.error('Gagal mengexport data siswa.');
+    }
+  };
+
+  const openImportModal = () => {
+    setImportFile(null);
+    setImportStage('idle');
+    setImportProgress(0);
+    setIsModalImportOpen(true);
   };
 
   const handleImportSubmit = async (e) => {
     e.preventDefault();
-    if (!importFile) return toast.warning('Pilih file Excel terlebih dahulu mas brow!');
+    if (!importFile) return toast.warning('Pilih file Excel terlebih dahulu!');
     if (isSubmitting) return;
 
     setIsSubmitting(true);
-    const dataForm = new FormData(); dataForm.append('file', importFile);
-    const toastId = toast.loading('Sedang mengimpor data siswa...');
+    setImportStage('uploading');
+    setImportProgress(15);
+
+    // Simulasi progres halus saat server memproses transaksi Excel
+    progressTimerRef.current = setInterval(() => {
+      setImportProgress(prev => {
+        if (prev >= 45 && prev < 85) {
+          setImportStage('syncing');
+        }
+        if (prev >= 90) return 90;
+        return prev + Math.floor(Math.random() * 12) + 4;
+      });
+    }, 300);
+
+    const dataForm = new FormData(); 
+    dataForm.append('file', importFile);
 
     try {
-      const response = await api.post(`${ENDPOINT}/import`, dataForm, { headers: { 'Content-Type': 'multipart/form-data' }});
+      const response = await api.post(`${ENDPOINT}/import`, dataForm, { 
+        headers: { 'Content-Type': 'multipart/form-data' }
+      });
+
+      clearInterval(progressTimerRef.current);
+
       if (response.data.success) {
-        toast.success(response.data.message || 'Data berhasil diimport.', { id: toastId });
-        setIsModalImportOpen(false); setImportFile(null); fetchSiswa(); 
-      } else toast.error(response.data.message || 'Gagal mengimpor data.', { id: toastId });
+        setImportStage('done');
+        setImportProgress(100);
+        toast.success(response.data.message || 'Data & nomor peserta berhasil disinkronkan!');
+        fetchSiswa();
+
+        setTimeout(() => {
+          setIsModalImportOpen(false);
+          setImportFile(null);
+          setImportStage('idle');
+          setImportProgress(0);
+          setIsSubmitting(false);
+        }, 1200);
+      } else {
+        setImportStage('idle');
+        setImportProgress(0);
+        setIsSubmitting(false);
+        toast.error(response.data.message || 'Gagal mengimpor data.');
+      }
     } catch (error) { 
-      toast.error(error.response?.data?.message || 'Gagal mengimpor file Excel!', { id: toastId }); 
-    } finally {
+      clearInterval(progressTimerRef.current);
+      setImportStage('idle');
+      setImportProgress(0);
       setIsSubmitting(false);
+      toast.error(error.response?.data?.message || 'Gagal mengimpor file Excel!'); 
     }
   };
 
   const getStatusPill = (isLogin, isLocked) => {
-    if (isLocked === true || isLocked == 1) return <span className="bg-rose-100 text-rose-700 px-3 py-1 text-xs font-semibold rounded-full border border-rose-200">NON-AKTIF</span>;
+    if (isLocked === true || isLocked == 1) return <span className="bg-rose-100 text-rose-700 px-3 py-1 text-xs font-semibold rounded-full border border-rose-200">TERKUNCI</span>;
     if (isLogin === true || isLogin == 1) return <span className="bg-emerald-100 text-emerald-700 px-3 py-1 text-xs font-semibold rounded-full border border-emerald-200">AKTIF / ONLINE</span>;
     return <span className="bg-slate-100 text-slate-600 px-3 py-1 text-xs font-semibold rounded-full border border-slate-200">AKTIF / OFFLINE</span>;
   };
+
+  // Hitung statistik khusus siswa berstatus Aktif agar akurat
+  const siswaAktifList = useMemo(() => siswa.filter(s => (s.status || 'Aktif') === 'Aktif'), [siswa]);
 
   // ==========================================
   // 7. RENDER UI
@@ -458,29 +532,29 @@ const ManajemenSiswa = () => {
         <div className="bg-white p-6 rounded-2xl border border-slate-200 flex items-center gap-5 shadow-sm">
           <div className="w-12 h-12 rounded-full bg-blue-50 text-blue-600 flex items-center justify-center"><Users size={24} /></div>
           <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">TOTAL SISWA</p>
-            <p className="text-2xl font-black text-slate-800">{siswa.length}</p>
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">SISWA AKTIF</p>
+            <p className="text-2xl font-black text-slate-800">{siswaAktifList.length}</p>
           </div>
         </div>
         <div className="bg-white p-6 rounded-2xl border border-slate-200 flex items-center gap-5 shadow-sm">
           <div className="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center"><CheckCircle size={24} /></div>
           <div>
             <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">ONLINE / AKTIF</p>
-            <p className="text-2xl font-black text-emerald-600">{siswa.filter(s => s.is_login && (!s.is_locked || s.is_locked == 0)).length}</p>
+            <p className="text-2xl font-black text-emerald-600">{siswaAktifList.filter(s => s.is_login && (!s.is_locked || s.is_locked == 0)).length}</p>
           </div>
         </div>
         <div className="bg-white p-6 rounded-2xl border border-slate-200 flex items-center gap-5 shadow-sm">
           <div className="w-12 h-12 rounded-full bg-amber-50 text-amber-600 flex items-center justify-center"><MoreHorizontal size={24} /></div>
           <div>
             <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">OFFLINE / AKTIF</p>
-            <p className="text-2xl font-black text-amber-600">{siswa.filter(s => !s.is_login && (!s.is_locked || s.is_locked == 0)).length}</p>
+            <p className="text-2xl font-black text-amber-600">{siswaAktifList.filter(s => !s.is_login && (!s.is_locked || s.is_locked == 0)).length}</p>
           </div>
         </div>
         <div className="bg-white p-6 rounded-2xl border border-slate-200 flex items-center gap-5 shadow-sm">
           <div className="w-12 h-12 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center"><XCircle size={24} /></div>
           <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">NON-AKTIF</p>
-            <p className="text-2xl font-black text-rose-600">{siswa.filter(s => s.is_locked == 1 || s.is_locked === true).length}</p>
+            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider mb-1">LULUS / KELUAR</p>
+            <p className="text-2xl font-black text-rose-600">{siswa.filter(s => (s.status || 'Aktif') !== 'Aktif').length}</p>
           </div>
         </div>
       </div>
@@ -496,7 +570,7 @@ const ManajemenSiswa = () => {
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={18} />
               <input 
                 type="text" 
-                placeholder="Cari nama, NIS, atau NISN..." 
+                placeholder="Cari nama, NIS, No. Peserta..." 
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
                 className="w-full pl-10 pr-4 py-2 bg-white border border-slate-200 rounded-lg text-sm focus:outline-none focus:border-blue-500 shadow-sm" 
@@ -515,35 +589,34 @@ const ManajemenSiswa = () => {
               </select>
             </div>
 
-            {/* 🔥 NEW: Filter Status Akademik */}
+            {/* Filter Status Akademik (Aktif / Lulus / Keluar / Semua) */}
             <div className="flex items-center gap-2 w-full sm:w-auto">
               <select 
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value)}
-                className="w-full sm:w-auto px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500 shadow-sm font-medium cursor-pointer"
+                className="w-full sm:w-auto px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-700 focus:outline-none focus:border-blue-500 shadow-sm font-semibold cursor-pointer"
               >
+                <option value="Aktif">Status: Aktif</option>
+                <option value="Keluar">Status: Keluar</option>
+                <option value="Lulus">Status: Lulus</option>
                 <option value="Semua Status">Semua Status</option>
-                <option value="Aktif">Aktif</option>
-                <option value="Lulus">Lulus</option>
-                <option value="Pindah">Pindah</option>
-                <option value="Keluar">Keluar</option>
               </select>
             </div>
           </div>
 
           <div className="flex items-center gap-3 w-full xl:w-auto mt-2 xl:mt-0">
             {userRole === 'admin' && (
-              <Button variant="outline" className="flex items-center gap-2 text-sm py-2 shadow-sm border-slate-200 bg-white w-full sm:w-auto justify-center" onClick={() => setIsModalImportOpen(true)}>
-                <Upload size={16} /> Import
+              <Button variant="outline" className="flex items-center gap-2 text-sm py-2 shadow-sm border-slate-200 bg-white w-full sm:w-auto justify-center" onClick={openImportModal}>
+                <Upload size={16} /> Import / Update No. Peserta
               </Button>
             )}
-            <Button variant="outline" className="flex items-center gap-2 text-sm py-2 shadow-sm border-slate-200 bg-white w-full sm:w-auto justify-center">
+            <Button variant="outline" onClick={handleExportExcel} className="flex items-center gap-2 text-sm py-2 shadow-sm border-slate-200 bg-white w-full sm:w-auto justify-center">
               <Download size={16} /> Export
             </Button>
           </div>
         </div>
 
-{/* 🔥 PANEL BULK ACTIONS */}
+        {/* PANEL BULK ACTIONS */}
         {selectedSiswa.length > 0 && userRole === 'admin' && (
           <div className="bg-blue-50 px-5 py-3 border-b border-blue-100 flex flex-col md:flex-row items-center justify-between gap-3 animate-in fade-in slide-in-from-top-2">
             <div className="flex items-center gap-2 text-blue-800 font-semibold text-sm">
@@ -572,21 +645,19 @@ const ManajemenSiswa = () => {
                 Aktifkan
               </button>
               <button onClick={() => handleBulkStatusUpdate(1)} className="px-3 py-1.5 text-xs font-bold bg-rose-100 text-rose-700 hover:bg-rose-200 rounded-lg transition-colors border border-rose-200">
-                Nonaktifkan
+                Kunci Akun
               </button>
 
-              {/* 🔥 NEW: TOMBOL BULK LULUSKAN */}
               <button onClick={handleBulkLuluskan} className="px-3 py-1.5 text-xs font-bold bg-blue-100 text-blue-700 hover:bg-blue-200 rounded-lg transition-colors border border-blue-200 flex items-center gap-1.5">
                 <GraduationCap size={14} /> Luluskan
               </button>
               
-              {/* TOMBOL BULK RESET DEVICE */}
               <button onClick={handleBulkResetDevice} className="px-3 py-1.5 text-xs font-bold bg-sky-100 text-sky-700 hover:bg-sky-200 rounded-lg transition-colors border border-sky-200 flex items-center gap-1.5">
                 <RefreshCcw size={14} /> Reset Device
               </button>
 
               <button onClick={handleBulkDelete} className="px-3 py-1.5 text-xs font-bold bg-white text-red-600 hover:bg-red-50 rounded-lg transition-colors border border-red-200 shadow-sm flex items-center gap-1.5">
-                <Trash2 size={14} /> Hapus
+                <Trash2 size={14} /> Keluarkan
               </button>
             </div>
           </div>
@@ -614,9 +685,8 @@ const ManajemenSiswa = () => {
                 <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('class_id')}>
                   KELAS {getSortIcon('class_id')}
                 </th>
-                {/* 🔥 NEW: HEADER STATUS AKADEMIK */}
-                <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('status_akademik')}>
-                  AKADEMIK {getSortIcon('status_akademik')}
+                <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('status')}>
+                  AKADEMIK {getSortIcon('status')}
                 </th>
                 <th scope="col" className="px-4 py-4 sm:px-6 sm:py-5 whitespace-nowrap cursor-pointer hover:bg-slate-50 group" onClick={() => handleSort('is_login')}>
                   STATUS LOGIN {getSortIcon('is_login')}
@@ -650,15 +720,16 @@ const ManajemenSiswa = () => {
                         <img src={`https://api.dicebear.com/7.x/initials/svg?seed=${item.nama}&backgroundColor=0f172a,2563eb,059669&textColor=ffffff`} alt={item.nama} className="w-10 h-10 rounded-full shadow-sm" />
                         <div>
                           <p className="font-bold text-slate-800 text-sm">{item.nama}</p>
-                          <p className="text-[11px] text-slate-400 font-medium">NIS: {item.nis} &bull; No.Ujian: {item.no_peserta}</p>
+                          <p className="text-[11px] text-slate-500 font-medium">
+                            NIS: <span className="font-semibold text-slate-700">{item.nis}</span> &bull; No.Ujian: <span className="font-bold text-indigo-600">{item.no_peserta}</span>
+                          </p>
                         </div>
                       </div>
                     </td>
                     <td className="px-4 py-3 sm:px-6 sm:py-4 font-semibold text-slate-600 whitespace-nowrap">{item.nama_kelas || `ID: ${item.class_id}`}</td>
                     
-                    {/* 🔥 NEW: BADGE STATUS AKADEMIK */}
                     <td className="px-4 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
-                      {renderStatusBadge(item.status_akademik)}
+                      {renderStatusBadge(item.status)}
                     </td>
                     
                     <td className="px-4 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
@@ -667,14 +738,13 @@ const ManajemenSiswa = () => {
                     {userRole === 'admin' && (
                       <td className="px-4 py-3 sm:px-6 sm:py-4 whitespace-nowrap">
                         <div className="flex items-center justify-end gap-1">
-                          {/* TOMBOL RESET DEVICE SATUAN */}
                           <button onClick={() => handleResetDevice(item.id)} className="p-2 text-slate-400 hover:text-sky-600 hover:bg-sky-50 rounded-lg transition-colors" title="Reset Device Login">
                             <RefreshCcw size={16} />
                           </button>
                           <button onClick={() => handleOpenEdit(item)} className="p-2 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded-lg transition-colors" title="Edit">
                             <Edit size={16} />
                           </button>
-                          <button onClick={() => handleDelete(item.id)} className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors" title="Hapus">
+                          <button onClick={() => handleDelete(item.id)} className="p-2 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors" title="Nonaktifkan (Keluar)">
                             <Trash2 size={16} />
                           </button>
                         </div>
@@ -786,13 +856,12 @@ const ManajemenSiswa = () => {
               <input type="text" name="nama" value={formData.nama} onChange={handleChange} placeholder="Nama lengkap sesuai ijazah" className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm" required />
             </div>
 
-            {/* 🔥 NEW: DROPDOWN STATUS AKADEMIK */}
+            {/* DROPDOWN STATUS AKADEMIK (Sesuai ENUM DB: Aktif, Lulus, Keluar) */}
             <div className="md:col-span-1 space-y-1.5">
               <label className="text-sm font-bold text-slate-700">Status Akademik <span className="text-red-500">*</span></label>
-              <select name="status_akademik" value={formData.status_akademik} onChange={handleChange} className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm font-medium" required>
+              <select name="status" value={formData.status} onChange={handleChange} className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm font-medium" required>
                 <option value="Aktif">Aktif</option>
                 <option value="Lulus">Lulus</option>
-                <option value="Pindah">Pindah</option>
                 <option value="Keluar">Keluar</option>
               </select>
             </div>
@@ -801,15 +870,13 @@ const ManajemenSiswa = () => {
               <label className="text-sm font-bold text-slate-700">Status Akun <span className="text-red-500">*</span></label>
               <select name="is_locked" value={formData.is_locked} onChange={handleChange} className="w-full px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:bg-white focus:border-blue-500 transition-all shadow-sm font-medium" required>
                 <option value={0}>Aktif (Bisa Login)</option>
-                <option value={1}>Tidak Aktif / Terkunci</option>
+                <option value={1}>Terkunci (Tidak Bisa Login)</option>
               </select>
             </div>
           </div>
 
           <div className="flex justify-end gap-3 pt-5 border-t border-slate-100">
             <Button type="button" variant="outline" className="border-slate-200" disabled={isSubmitting} onClick={() => setIsModalFormOpen(false)}>Batal</Button>
-            
-            {/* 🔥 NEW: STATE ISSUBMITTING DI TOMBOL */}
             <Button type="submit" variant="primary" disabled={isSubmitting} className="bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-70 disabled:cursor-not-allowed">
               {isSubmitting ? 'Menyimpan...' : 'Simpan Data'}
             </Button>
@@ -817,44 +884,94 @@ const ManajemenSiswa = () => {
         </form>
       </Modal>
 
-      {/* MODAL IMPORT EXCEL */}
-      <Modal isOpen={isModalImportOpen} onClose={() => !isSubmitting && setIsModalImportOpen(false)} title="Import Data Siswa (Excel)">
+      {/* MODAL IMPORT EXCEL + ANIMASI PROGRESS */}
+      <Modal isOpen={isModalImportOpen} onClose={() => !isSubmitting && setIsModalImportOpen(false)} title="Import & Update No. Peserta Siswa (Excel)">
         <form onSubmit={handleImportSubmit} className="space-y-5">
-          <div className="bg-blue-50/50 border border-blue-100 p-4 rounded-xl flex items-center justify-between gap-4">
+          <div className="bg-blue-50/70 border border-blue-100 p-4 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
-              <p className="text-sm font-bold text-blue-900">Butuh template Excel?</p>
-              <p className="text-xs text-blue-700 mt-0.5">Download formatnya agar sesuai dengan sistem.</p>
+              <p className="text-sm font-bold text-blue-900">Pembaruan Otomatis Berdasarkan NIS</p>
+              <p className="text-xs text-blue-700 mt-0.5">
+                Urutan baris di Excel boleh acak. Jika NIS cocok, <b>No. Peserta</b> langsung diperbarui ke versi terbaru tanpa menghapus riwayat nilai.
+              </p>
             </div>
             <button 
               type="button" 
               onClick={downloadTemplateSiswa} 
-              className="flex items-center gap-2 px-3 py-2 bg-white text-blue-600 text-xs font-bold rounded-lg border border-blue-200 shadow-sm hover:bg-blue-600 hover:text-white transition-colors whitespace-nowrap"
+              disabled={isSubmitting}
+              className="flex items-center gap-2 px-3 py-2 bg-white text-blue-600 text-xs font-bold rounded-lg border border-blue-200 shadow-sm hover:bg-blue-600 hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              <Download size={14} /> Download Template
+              <Download size={14} /> Template Excel
             </button>
           </div>
 
-          <div className="p-8 border-2 border-dashed border-blue-200 rounded-2xl bg-blue-50/50 flex flex-col items-center justify-center text-center">
-            <div className="w-16 h-16 bg-white rounded-full flex items-center justify-center shadow-sm mb-4">
-               <FileSpreadsheet size={32} className="text-blue-600" />
+          {/* AREA UPLOAD ATAU ANIMASI PROSES IMPORT */}
+          {importStage === 'idle' ? (
+            <div className="p-8 border-2 border-dashed border-blue-200 rounded-2xl bg-blue-50/40 hover:bg-blue-50/70 transition-colors flex flex-col items-center justify-center text-center">
+              <div className="w-16 h-16 bg-white rounded-full flex items-center justify-center shadow-sm mb-4 animate-bounce">
+                 <FileSpreadsheet size={32} className="text-blue-600" />
+              </div>
+              <p className="text-sm font-bold text-slate-800 mb-1">
+                {importFile ? importFile.name : 'Pilih File Excel (.xlsx, .xls)'}
+              </p>
+              <p className="text-xs text-slate-500 mb-5">
+                Pastikan kolom NIS, No Peserta, Nama Siswa, dan Kelas terisi lengkap.
+              </p>
+              <input 
+                type="file" 
+                accept=".xlsx, .xls"
+                onChange={(e) => setImportFile(e.target.files[0])}
+                disabled={isSubmitting}
+                className="text-sm file:mr-4 file:py-2.5 file:px-5 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer text-slate-500 w-full max-w-xs"
+                required
+              />
             </div>
-            <p className="text-sm font-bold text-slate-800 mb-1">Upload File Excel (.xlsx, .xls)</p>
-            <p className="text-xs text-slate-500 mb-6">Pastikan format kolom sudah mengikuti template yang didownload.</p>
-            <input 
-              type="file" 
-              accept=".xlsx, .xls"
-              onChange={(e) => setImportFile(e.target.files[0])}
-              disabled={isSubmitting}
-              className="text-sm file:mr-4 file:py-2.5 file:px-5 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-blue-600 file:text-white hover:file:bg-blue-700 cursor-pointer text-slate-500 w-full max-w-xs disabled:opacity-50"
-              required
-            />
-          </div>
-          <div className="flex justify-end gap-3 pt-4">
+          ) : (
+            <div className="p-7 border border-indigo-100 rounded-2xl bg-gradient-to-br from-indigo-50/80 via-white to-blue-50/80 flex flex-col items-center text-center space-y-4 animate-in fade-in zoom-in-95 duration-300">
+              {importStage === 'done' ? (
+                <div className="w-16 h-16 rounded-full bg-emerald-100 text-emerald-600 flex items-center justify-center shadow-sm animate-bounce">
+                  <CheckCircle2 size={36} />
+                </div>
+              ) : (
+                <div className="relative w-16 h-16 flex items-center justify-center">
+                  <div className="absolute inset-0 rounded-full border-4 border-indigo-200 border-t-indigo-600 animate-spin"></div>
+                  <FileSpreadsheet size={24} className="text-indigo-600 animate-pulse" />
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <p className="text-sm font-bold text-slate-800">
+                  {importStage === 'uploading' && 'Membaca & Memvalidasi File Excel...'}
+                  {importStage === 'syncing' && 'Menyinkronkan NIS & Rotasi Nomor Peserta...'}
+                  {importStage === 'done' && 'Sinkronisasi Data Siswa Selesai!'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {importFile?.name}
+                </p>
+              </div>
+
+              {/* Progress Bar */}
+              <div className="w-full max-w-md space-y-1.5">
+                <div className="w-full h-3 bg-slate-200/80 rounded-full overflow-hidden p-0.5">
+                  <div 
+                    className={`h-full rounded-full transition-all duration-300 ease-out ${
+                      importStage === 'done' ? 'bg-emerald-500' : 'bg-gradient-to-r from-blue-600 to-indigo-600'
+                    }`}
+                    style={{ width: `${importProgress}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[11px] font-semibold text-slate-500">
+                  <span>{importStage === 'done' ? 'Selesai' : 'Mohon tunggu...'}</span>
+                  <span>{importProgress}%</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex justify-end gap-3 pt-3">
             <Button type="button" variant="outline" className="border-slate-200" disabled={isSubmitting} onClick={() => setIsModalImportOpen(false)}>Batal</Button>
-            
-            {/* 🔥 NEW: STATE ISSUBMITTING DI TOMBOL IMPORT */}
-            <Button type="submit" variant="primary" disabled={isSubmitting} className="bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-70 disabled:cursor-not-allowed">
-              {isSubmitting ? 'Mengimpor...' : 'Mulai Import'}
+            <Button type="submit" variant="primary" disabled={isSubmitting || !importFile} className="bg-blue-600 hover:bg-blue-700 text-white shadow-md disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-2">
+              {isSubmitting && <Loader2 size={16} className="animate-spin" />}
+              {isSubmitting ? 'Memproses...' : 'Mulai Import & Update'}
             </Button>
           </div>
         </form>
