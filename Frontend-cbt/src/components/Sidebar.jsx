@@ -9,6 +9,7 @@ import {
   Activity,
   FileText,
   BarChart2,
+  UserCheck,
 } from 'lucide-react';
 
 const Sidebar = ({ isOpen, onClose }) => {
@@ -76,6 +77,12 @@ const Sidebar = ({ isOpen, onClose }) => {
       name: 'Hasil Ujian',
       icon: BarChart2,
       path: '/hasil/ujian',
+      adminOnly: false,
+    },
+    {
+      name: 'Kehadiran Ujian',
+      icon: UserCheck,
+      path: '/hasil/kehadiran',
       adminOnly: false,
     },
     {

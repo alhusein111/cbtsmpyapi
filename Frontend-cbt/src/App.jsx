@@ -24,6 +24,7 @@ import HasilKelas from './pages/hasil/HasilKelas';
 import DaftarHasilUjian from './pages/hasil/DaftarHasilUjian';
 import DetailSiswa from './pages/hasil/DetailSiswa';
 import FullActivityLog from './pages/exams/FullActivityLog';
+import KehadiranUjian from './pages/hasil/KehadiranUjian';
 
 
 const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'; 
@@ -64,6 +65,7 @@ function App() {
                 <Route path="/admin/logs" element={<FullActivityLog />} />
 
                 <Route path="/hasil/ujian" element={<DaftarHasilUjian />} />
+                <Route path="/hasil/kehadiran" element={<KehadiranUjian />} />
                 <Route path="/hasil/kelas/:exam_id" element={<HasilKelas />} />
                 <Route path="/hasil/siswa-detail/:student_exam_id" element={<DetailSiswa />} />
                 
