@@ -210,4 +210,14 @@ const uploadTemp = multer({ dest: 'public/uploads/temp/' }); // Pastikan folder 
 router.get('/database/backup', checkRole('admin'), databaseController.backupDatabase);
 router.post('/database/restore', checkRole('admin'), uploadTemp.single('file'), databaseController.restoreDatabase);
 
+// ==========================================
+// --- RUTE HASIL UJIAN ---
+// ==========================================
+router.get('/hasil/daftar-ujian', hasilController.getDaftarUjian);
+router.get('/hasil/kelas/:exam_id', hasilController.getHasilKelas);
+router.get('/hasil/siswa-detail/:student_exam_id', hasilController.getDetailSiswaUjian);
+router.get('/hasil/kehadiran/:exam_id', hasilController.getKehadiranUjian);
+router.get('/hasil/rekap-global', hasilController.getRekapMatriksGlobal); // <-- TAMBAHKAN BARIS INI
+
+
 module.exports = router;

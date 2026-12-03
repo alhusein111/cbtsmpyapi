@@ -221,6 +221,323 @@ const hasilController = {
             console.error('🔴 ERROR di resetUjianSiswa:', error);
             res.status(500).json({ success: false, message: 'Gagal mereset ujian siswa', error: error.message });
         }
+    },
+
+    // 5. MONITORING KEHADIRAN PESERTA UJIAN (SUDAH SELESAI, BELUM SUBMIT, BELUM UJIAN)
+    getKehadiranUjian: async (req, res) => {
+        const { exam_id } = req.params;
+        const role = req.user?.role || 'admin';
+        const userId = req.user?.id || req.user?.userId;
+
+        try {
+            // 1. Cek detail jadwal ujian & validasi hak akses guru
+            let examQuery = `
+                SELECT e.id, e.kelas_peserta, e.guru_id, e.tanggal_ujian, e.waktu_mulai, e.waktu_selesai,
+                       s.nama_mapel, et.nama_ujian AS jenis_ujian,
+                       CONCAT(ay.tahun_pelajaran, ' - ', ay.semester) AS tahun_ajaran
+                FROM exams e
+                JOIN subjects s ON e.subject_id = s.id
+                LEFT JOIN exam_types et ON e.exam_type_id = et.id
+                LEFT JOIN academic_years ay ON e.academic_year_id = ay.id
+                WHERE e.id = ?
+            `;
+            const examParams = [exam_id];
+
+            if (role !== 'admin' && userId) {
+                examQuery += ` AND e.guru_id = ?`;
+                examParams.push(userId);
+            }
+
+            const [examRows] = await db.query(examQuery, examParams);
+
+            if (examRows.length === 0) {
+                return res.status(404).json({ 
+                    success: false, 
+                    message: 'Jadwal ujian tidak ditemukan atau Anda tidak memiliki akses ke kelas ini.' 
+                });
+            }
+
+            const exam = examRows[0];
+
+            // 2. Tarik seluruh siswa aktif yang kelasnya terdaftar di JSON kelas_peserta ujian ini
+            const [pesertaRows] = await db.query(`
+                SELECT 
+                    s.id AS siswa_id,
+                    s.nis,
+                    s.no_peserta,
+                    s.nama,
+                    c.nama_kelas AS kelas,
+                    se.id AS student_exam_id,
+                    se.status AS raw_status,
+                    se.waktu_mulai_pengerjaan,
+                    se.waktu_selesai_pengerjaan,
+                    se.nilai_akhir,
+                    CASE 
+                        WHEN se.status = 'Selesai' THEN 'Sudah Selesai'
+                        WHEN se.id IS NOT NULL THEN 'Belum Submit'
+                        ELSE 'Belum Ikut Ujian'
+                    END AS status_kehadiran,
+                    CASE 
+                        WHEN se.status = 'Selesai' THEN 'Selesai'
+                        WHEN se.status = 'Terkunci' THEN 'Terkunci (Pelanggaran)'
+                        WHEN se.status = 'Mengerjakan' THEN 'Sedang Mengerjakan'
+                        WHEN se.status = 'Login' THEN 'Standby di Arena'
+                        ELSE 'Belum Masuk Ujian'
+                    END AS keterangan_detail
+                FROM users_siswa s
+                JOIN classes c ON s.class_id = c.id
+                LEFT JOIN student_exams se ON se.siswa_id = s.id AND se.exam_id = ?
+                WHERE s.status = 'Aktif' 
+                  AND JSON_CONTAINS(?, CAST(s.class_id AS CHAR))
+                ORDER BY c.nama_kelas ASC, s.nama ASC
+            `, [exam_id, typeof exam.kelas_peserta === 'string' ? exam.kelas_peserta : JSON.stringify(exam.kelas_peserta)]);
+
+            // 3. Hitung ringkasan statistik
+            const totalPeserta = pesertaRows.length;
+            const sudahSelesai = pesertaRows.filter(p => p.status_kehadiran === 'Sudah Selesai').length;
+            const belumSubmit = pesertaRows.filter(p => p.status_kehadiran === 'Belum Submit').length;
+            const belumIkut = pesertaRows.filter(p => p.status_kehadiran === 'Belum Ikut Ujian').length;
+
+            res.json({
+                success: true,
+                data: {
+                    info_ujian: {
+                        id: exam.id,
+                        mapel: exam.nama_mapel,
+                        jenis_ujian: exam.jenis_ujian,
+                        tahun_ajaran: exam.tahun_ajaran,
+                        tanggal: exam.tanggal_ujian
+                    },
+                    statistik: {
+                        total_peserta: totalPeserta,
+                        sudah_selesai: sudahSelesai,
+                        belum_submit: belumSubmit,
+                        belum_ikut: belumIkut
+                    },
+                    peserta: pesertaRows
+                }
+            });
+
+        } catch (error) {
+            console.error('🔴 ERROR di getKehadiranUjian:', error);
+            res.status(500).json({ success: false, message: 'Gagal memuat data kehadiran ujian', error: error.message });
+        }
+    },
+
+    // 6. REKAP MATRIKS GLOBAL LINTAS MAPEL (MODEL REKAP PSAS UNTUK PANITIA & REMEDIAL)
+    getRekapMatriksGlobal: async (req, res) => {
+        const { academic_year_id, tipe_ujian } = req.query;
+        const role = req.user?.role || 'admin';
+        const userId = req.user?.id || req.user?.userId;
+
+        try {
+            // 1. Ambil seluruh jadwal ujian sesuai Tahun Ajaran & Jenis Ujian (misal: PSAS)
+            let examQuery = `
+                SELECT e.id, e.subject_id, e.kelas_peserta, e.guru_id,
+                       s.nama_mapel, et.nama_ujian AS tipe_ujian
+                FROM exams e
+                JOIN subjects s ON e.subject_id = s.id
+                LEFT JOIN exam_types et ON e.exam_type_id = et.id
+                WHERE 1=1
+            `;
+            const examParams = [];
+
+            if (academic_year_id) {
+                examQuery += ` AND e.academic_year_id = ?`;
+                examParams.push(academic_year_id);
+            }
+            if (tipe_ujian) {
+                examQuery += ` AND et.nama_ujian = ?`;
+                examParams.push(tipe_ujian);
+            }
+            if (role !== 'admin' && userId) {
+                examQuery += ` AND e.guru_id = ?`;
+                examParams.push(userId);
+            }
+
+            examQuery += ` ORDER BY s.id ASC`;
+            const [exams] = await db.query(examQuery, examParams);
+
+            if (exams.length === 0) {
+                return res.json({
+                    success: true,
+                    data: { mapel_list: [], siswa_list: [] }
+                });
+            }
+
+            // 2. Kumpulkan daftar Mapel unik yang diujikan pada periode ini
+            const mapelMap = new Map();
+            exams.forEach(ex => {
+                if (!mapelMap.has(ex.subject_id)) {
+                    mapelMap.set(ex.subject_id, {
+                        subject_id: ex.subject_id,
+                        nama_mapel: ex.nama_mapel
+                    });
+                }
+            });
+            const mapelList = Array.from(mapelMap.values());
+
+            // 3. Ambil daftar siswa aktif beserta kelasnya
+            const [siswaRows] = await db.query(`
+                SELECT s.id AS siswa_id, s.nis, s.no_peserta, s.nama, 
+                       s.class_id, c.nama_kelas AS kelas, c.tingkat
+                FROM users_siswa s
+                JOIN classes c ON s.class_id = c.id
+                WHERE s.status = 'Aktif'
+                ORDER BY c.tingkat ASC, c.nama_kelas ASC, s.nama ASC
+            `);
+
+            // 4. Ambil pengaturan KKM berdasarkan tingkat kelas
+            const [kkmRows] = await db.query(
+                `SELECT grade_level, kkm_value FROM kkm_settings WHERE academic_year_id = ?`,
+                [academic_year_id || 0]
+            );
+            const kkmMap = {};
+            kkmRows.forEach(k => {
+                kkmMap[k.grade_level] = Number(k.kkm_value);
+            });
+
+            // 5. Ambil seluruh data pengerjaan siswa untuk ujian-ujian tersebut
+            const examIds = exams.map(e => e.id);
+            const placeholders = examIds.map(() => '?').join(',');
+            const [studentExamRows] = await db.query(`
+                SELECT exam_id, siswa_id, status, nilai_akhir
+                FROM student_exams
+                WHERE exam_id IN (${placeholders})
+            `, examIds);
+
+            // Buat lookup cepat: key = `${exam_id}_${siswa_id}`
+            const seLookup = {};
+            studentExamRows.forEach(se => {
+                seLookup[`${se.exam_id}_${se.siswa_id}`] = se;
+            });
+
+            // Helper parsing JSON kelas_peserta
+            const parseKelasPeserta = (raw) => {
+                if (!raw) return [];
+                if (Array.isArray(raw)) return raw.map(String);
+                try {
+                    const parsed = JSON.parse(raw);
+                    return Array.isArray(parsed) ? parsed.map(String) : [];
+                } catch {
+                    return [];
+                }
+            };
+
+            // Pre-parse kelas_peserta tiap ujian
+            const examsParsed = exams.map(ex => ({
+                ...ex,
+                kelasIds: parseKelasPeserta(ex.kelas_peserta)
+            }));
+
+            // Jika role guru, batasi hanya kelas yang diajar oleh guru tersebut
+            let allowedClassIds = null;
+            if (role !== 'admin') {
+                allowedClassIds = new Set();
+                examsParsed.forEach(ex => ex.kelasIds.forEach(cid => allowedClassIds.add(cid)));
+            }
+
+            // 6. Susun baris matriks per siswa
+            const siswaList = [];
+
+            for (const siswa of siswaRows) {
+                const classIdStr = String(siswa.class_id);
+                if (allowedClassIds && !allowedClassIds.has(classIdStr)) {
+                    continue;
+                }
+
+                const kkmSiswa = kkmMap[siswa.tingkat] ?? 75;
+                const nilaiMapel = {};
+                let totalTuntas = 0;
+                let totalRemedial = 0;
+                let totalBelumSubmit = 0;
+                let totalBelumUjian = 0;
+                let totalTerjadwal = 0;
+
+                for (const mapel of mapelList) {
+                    // Cari jadwal ujian untuk mapel ini yang mencakup kelas siswa tersebut
+                    const matchingExam = examsParsed.find(
+                        ex => ex.subject_id === mapel.subject_id && ex.kelasIds.includes(classIdStr)
+                    );
+
+                    if (!matchingExam) {
+                        nilaiMapel[mapel.subject_id] = {
+                            status: 'TIDAK_ADA',
+                            nilai: null,
+                            label: '-'
+                        };
+                        continue;
+                    }
+
+                    totalTerjadwal++;
+                    const se = seLookup[`${matchingExam.id}_${siswa.siswa_id}`];
+
+                    if (!se) {
+                        totalBelumUjian++;
+                        nilaiMapel[mapel.subject_id] = {
+                            status: 'BELUM_UJIAN',
+                            nilai: null,
+                            label: 'Belum Ujian'
+                        };
+                    } else if (se.status !== 'Selesai') {
+                        totalBelumSubmit++;
+                        nilaiMapel[mapel.subject_id] = {
+                            status: 'BELUM_SUBMIT',
+                            nilai: null,
+                            label: se.status
+                        };
+                    } else {
+                        const skor = Number(se.nilai_akhir ?? 0);
+                        if (skor >= kkmSiswa) {
+                            totalTuntas++;
+                            nilaiMapel[mapel.subject_id] = {
+                                status: 'TUNTAS',
+                                nilai: skor,
+                                label: String(skor)
+                            };
+                        } else {
+                            totalRemedial++;
+                            nilaiMapel[mapel.subject_id] = {
+                                status: 'REMEDIAL',
+                                nilai: skor,
+                                label: String(skor)
+                            };
+                        }
+                    }
+                }
+
+                // Masukkan siswa jika minimal punya 1 jadwal ujian
+                if (totalTerjadwal > 0) {
+                    siswaList.push({
+                        siswa_id: siswa.siswa_id,
+                        nis: siswa.nis,
+                        no_peserta: siswa.no_peserta,
+                        nama: siswa.nama,
+                        kelas: siswa.kelas,
+                        kkm: kkmSiswa,
+                        nilai_mapel: nilaiMapel,
+                        total_terjadwal: totalTerjadwal,
+                        total_tuntas: totalTuntas,
+                        total_remedial: totalRemedial,
+                        total_belum_submit: totalBelumSubmit,
+                        total_belum_ujian: totalBelumUjian,
+                        total_bermasalah: totalRemedial + totalBelumSubmit + totalBelumUjian
+                    });
+                }
+            }
+
+            res.json({
+                success: true,
+                data: {
+                    mapel_list: mapelList,
+                    siswa_list: siswaList
+                }
+            });
+
+        } catch (error) {
+            console.error('🔴 ERROR di getRekapMatriksGlobal:', error);
+            res.status(500).json({ success: false, message: 'Gagal memuat rekap matriks global', error: error.message });
+        }
     }
     
 };
