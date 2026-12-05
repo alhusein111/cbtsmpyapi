@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Search, Filter, Calendar, Users, BarChart, Loader2, LayoutGrid, List, ChevronLeft, ChevronRight, FileSpreadsheet, Printer } from 'lucide-react';
+import { Search, Filter, Calendar, Users, BarChart, Loader2, LayoutGrid, List, ChevronLeft, ChevronRight, FileSpreadsheet, Printer, PieChart } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import * as XLSX from 'xlsx';
 
@@ -390,6 +390,13 @@ const handleExportExcel = async (examId, judulUjian = "Ujian") => {
                       <BarChart size={18} /> Lihat Hasil Kelas
                   </button>
                   <button 
+                    onClick={() => navigate(`/hasil/analisis/${exam.id}`)} 
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 text-white text-xs font-medium rounded-lg hover:bg-purple-700 transition"
+                    title="Analisis Butir Soal"
+                  >
+                    <PieChart size={14} /> Analisis
+                  </button>
+                  <button 
                     onClick={() => handleExportExcel(exam.id, exam.judul)} 
                     className="flex justify-center items-center bg-green-50 hover:bg-green-100 text-green-700 border border-green-200 px-4 py-2 rounded-xl transition text-sm"
                     title="Export Nilai ke Excel"
@@ -441,6 +448,13 @@ const handleExportExcel = async (examId, judulUjian = "Ujian") => {
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-blue-600 text-white text-xs font-medium rounded-lg hover:bg-blue-700 transition"
                             >
                               <BarChart size={14} /> Hasil
+                            </button>
+                            <button 
+                              onClick={() => navigate(`/hasil/analisis/${exam.id}`)} 
+                              className="flex-1 flex justify-center items-center gap-1.5 bg-purple-600 hover:bg-purple-700 text-white py-2 px-3 rounded-xl font-medium transition text-sm"
+                              title="Analisis Butir Soal"
+                            >
+                              <PieChart size={16} /> Analisis
                             </button>
                             <button 
                               onClick={() => handleExportExcel(exam.id, exam.judul)} 

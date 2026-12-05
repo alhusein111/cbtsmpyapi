@@ -10,6 +10,7 @@ import {
   FileText,
   BarChart2,
   UserCheck,
+  PieChart
 } from 'lucide-react';
 
 const Sidebar = ({ isOpen, onClose }) => {
@@ -80,6 +81,12 @@ const Sidebar = ({ isOpen, onClose }) => {
       adminOnly: false,
     },
     {
+      name: 'Analisis Soal',
+      icon: PieChart,
+      path: '/hasil/analisis',
+      adminOnly: false,
+    },
+    {
       name: 'Kehadiran Ujian',
       icon: UserCheck,
       path: '/hasil/kehadiran',
@@ -122,6 +129,7 @@ const Sidebar = ({ isOpen, onClose }) => {
         transition-transform
         duration-300
         shadow-xl
+        print:hidden
 
         ${isOpen ? 'translate-x-0' : '-translate-x-full'}
 

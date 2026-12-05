@@ -88,33 +88,36 @@ const MainLayout = () => {
       )}
 
       {/* =====================================================
-          MAIN AREA
-      ===================================================== */}
-      <div
-        className={`
-          flex
-          min-w-0
-          flex-1
-          flex-col
-          min-h-screen
-          overflow-hidden
-          print:block
-          print:min-h-0
-          print:overflow-visible
+            MAIN AREA
+        ===================================================== */}
+        <div
+          className={`
+            flex
+            min-w-0
+            flex-1
+            flex-col
+            min-h-screen
+            overflow-hidden
+            print:block
+            print:min-h-0
+            print:overflow-visible
+            print:ml-0
 
-          ${isStudent ? '' : 'md:ml-64'}
-        `}
-      >
+            ${isStudent ? '' : 'md:ml-64'}
+          `}
+        >
 
         {/* ===================================================
-            TOPBAR
-            Siswa tetap punya Topbar,
-            tetapi tanpa tombol Sidebar
+         TOPBAR
+         Siswa tetap punya Topbar,
+         tetapi tanpa tombol Sidebar
         =================================================== */}
-        <Topbar
-          toggleSidebar={isStudent ? undefined : toggleSidebar}
-          showMenu={!isStudent}
-        />
+        <div className="print:hidden">
+          <Topbar
+            toggleSidebar={isStudent ? undefined : toggleSidebar}
+            showMenu={!isStudent}
+          />
+        </div>
 
         {/* ===================================================
             CONTENT

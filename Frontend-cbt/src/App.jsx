@@ -26,6 +26,7 @@ import DaftarHasilUjian from './pages/hasil/DaftarHasilUjian';
 import DetailSiswa from './pages/hasil/DetailSiswa';
 import FullActivityLog from './pages/exams/FullActivityLog';
 import KehadiranUjian from './pages/hasil/KehadiranUjian';
+import AnalisisSoal from './pages/hasil/AnalisisSoal';
 
 const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'; 
 const socket = io(backendUrl); 
@@ -142,6 +143,8 @@ function App() {
                 <Route path="/hasil/kehadiran" element={<KehadiranUjian />} />
                 <Route path="/hasil/kelas/:exam_id" element={<HasilKelas />} />
                 <Route path="/hasil/siswa-detail/:student_exam_id" element={<DetailSiswa />} />
+                <Route path="/hasil/analisis" element={<AnalisisSoal />} />
+                <Route path="/hasil/analisis/:exam_id" element={<AnalisisSoal />} />
                 
                 <Route path="exams" element={<ManajemenUjian />} /> 
                 <Route path="exams/:examId/questions" element={<BankSoalList />} /> 

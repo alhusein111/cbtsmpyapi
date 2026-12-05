@@ -21,15 +21,11 @@ const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
 const hasilController = require('../controllers/hasilController');
 
 
-// ==========================================
-// 3. RUTE SEBELUM SATPAM GLOBAL
-// ==========================================
-router.post('/exams/analysis', analysisCtrl.generateAnalysis);
 
 // ==========================================
 // 4. PASANG SATPAM GLOBAL DI SINI
 // ==========================================
-router.use(verifyToken, checkRole('admin', 'guru')); 
+router.use(verifyToken, checkRole('admin', 'guru', 'kepala_sekolah'));
 
 // ---------------------------------------------------------
 // Semua rute di bawah ini AMAN dan HANYA BISA DIAKSES oleh Admin/Guru
@@ -173,11 +169,17 @@ router.get('/tokens', async (req, res) => {
 });
 
 // ==========================================
-// --- RUTE HASIL UJIAN ---
+// --- RUTE HASIL UJIAN & ANALISIS SOAL ---
 // ==========================================
 router.get('/hasil/daftar-ujian', hasilController.getDaftarUjian);
 router.get('/hasil/kelas/:exam_id', hasilController.getHasilKelas);
 router.get('/hasil/siswa-detail/:student_exam_id', hasilController.getDetailSiswaUjian);
+router.get('/hasil/kehadiran/:exam_id', hasilController.getKehadiranUjian);
+router.get('/hasil/rekap-global', hasilController.getRekapMatriksGlobal);
+
+// Rute Analisis Butir Soal (Aman karena sudah melewati verifyToken)
+router.get('/exams/:exam_id/analysis', analysisCtrl.getAnalysisReport);
+router.post('/exams/analysis', analysisCtrl.generateAnalysis);
 
 // KUNCI UNTUK ADMIN
 router.delete('/hasil/kelas/reset/:student_exam_id', checkRole('admin'), hasilController.resetUjianSiswa);
