@@ -52,57 +52,37 @@ router.get('/monitoring/log/:exam_id/:siswa_id', checkRole('admin'), monitoringC
 // ✅ [DATA REAL] ENDPOINT MONITORING YANG SUDAH TERFILTER TANGGAL & MENCEGAH DUPLIKASI HISTORI
 router.get('/monitoring', async (req, res) => {
     try {
-        // 1. TANGKAP INPUT TANGGAL FILTER (Jika kosong, default pakai hari ini)
         const targetDate = req.query.date || new Date().toISOString().split('T')[0];
-
-        // 2. AMBIL STATISTIK DARI HELPER
         const dashboardData = await getDashboardStats(db);
 
-        // 3. AMBIL DATA PESERTA BERDASARKAN FILTER TANGGAL
-        // Query dimodifikasi pada kondisi LEFT JOIN agar hanya mengikat data student_exams sesuai targetDate.
-        // Klausa WHERE memastikan data masa lampau hanya muncul jika ada track record ujiannya, 
-        // sedangkan untuk hari ini (CURDATE) akan memunculkan semua siswa untuk melihat status "Belum Login".
+        // OPTIMASI: Gunakan 1 LEFT JOIN agregasi (menggantikan 4 subquery per baris siswa)
         const [pesertaRows] = await db.query(`
             SELECT 
                 s.nis AS id, 
                 s.id AS siswa_id,
                 se.id AS student_exam_id, 
                 s.nama, 
+                c.nama_kelas AS kelas,
                 se.waktu_selesai_pengerjaan, 
                 CASE 
-                    -- 🔥 PERBAIKAN LOGIKA STATUS DI SINI 🔥
                     WHEN se.status = 'Terkunci' OR s.is_locked = 1 THEN 'Terkunci'
                     WHEN se.status = 'Selesai' THEN 'Selesai'
                     WHEN se.status = 'Mengerjakan' THEN 'Mengerjakan'
-                    -- Patokan utama "Login (Standby)" HANYA dari s.is_login
                     WHEN s.is_login = 1 THEN 'Login'
                     ELSE 'Belum Login'
-                END as status,
+                END AS status,
                 
-                -- Hitung Total Terjawab
-                IFNULL((SELECT COUNT(id) FROM student_answers WHERE student_exam_id = se.id AND (opsi_id IS NOT NULL OR jawaban_matching IS NOT NULL)), 0) AS terjawab, 
+                IFNULL(ans.terjawab, 0) AS terjawab, 
+                IFNULL(ans.total_soal, 1) AS total_soal, 
                 
-                -- Total Soal dari Kertas Jawaban
-                IFNULL((SELECT COUNT(id) FROM student_answers WHERE student_exam_id = se.id), 1) AS total_soal,
-                
-                -- Perhitungan Progress Persentase
-                IFNULL(ROUND(
-                    (
-                        (SELECT COUNT(id) FROM student_answers WHERE student_exam_id = se.id AND (opsi_id IS NOT NULL OR jawaban_matching IS NOT NULL)) 
-                        * 100.0
-                    ) 
-                    / 
-                    NULLIF((SELECT COUNT(id) FROM student_answers WHERE student_exam_id = se.id), 0)
-                ), 0) AS progress,
+                IFNULL(ROUND((IFNULL(ans.terjawab, 0) * 100.0) / NULLIF(ans.total_soal, 0)), 0) AS progress,
 
-                -- Hitung Lama Pengerjaan
                 CASE 
                     WHEN se.status = 'Selesai' AND se.waktu_selesai_pengerjaan IS NOT NULL 
                     THEN TIME_FORMAT(TIMEDIFF(se.waktu_selesai_pengerjaan, se.waktu_mulai_pengerjaan), '%H:%i:%s')
                     ELSE NULL 
                 END AS lama_pengerjaan,
 
-                -- Hitung Sisa Waktu Ujian (Detik)
                 CASE 
                     WHEN se.status IN ('Mengerjakan', 'Login', 'Terkunci') AND se.waktu_mulai_pengerjaan IS NOT NULL THEN
                         GREATEST(0, (e.durasi * 60) - TIMESTAMPDIFF(SECOND, se.waktu_mulai_pengerjaan, NOW()))
@@ -110,13 +90,21 @@ router.get('/monitoring', async (req, res) => {
                 END AS sisa_waktu_detik
 
             FROM users_siswa s
+            LEFT JOIN classes c ON s.class_id = c.id
             LEFT JOIN student_exams se ON s.id = se.siswa_id AND (DATE(se.waktu_mulai_pengerjaan) = ? OR DATE(se.waktu_selesai_pengerjaan) = ?)
             LEFT JOIN exams e ON se.exam_id = e.id 
-            WHERE se.id IS NOT NULL OR (? = CURDATE())
+            LEFT JOIN (
+                SELECT 
+                    student_exam_id,
+                    COUNT(id) AS total_soal,
+                    SUM(CASE WHEN opsi_id IS NOT NULL OR (jawaban_matching IS NOT NULL AND jawaban_matching != '') THEN 1 ELSE 0 END) AS terjawab
+                FROM student_answers
+                GROUP BY student_exam_id
+            ) ans ON ans.student_exam_id = se.id
+            WHERE (se.id IS NOT NULL OR (? = CURDATE() AND s.status = 'Aktif'))
             ORDER BY se.waktu_mulai_pengerjaan DESC, s.nama ASC
         `, [targetDate, targetDate, targetDate]);
 
-        // 4. AMBIL LOG AKTIVITAS 
         const [logRows] = await db.query(`
             SELECT 
                 el.id, 
@@ -131,14 +119,11 @@ router.get('/monitoring', async (req, res) => {
                 DATE_FORMAT(el.created_at, '%H:%i') AS time 
             FROM exam_logs el
             LEFT JOIN users_siswa s ON el.siswa_id = s.id 
-            WHERE DATE(el.created_at) = ? -- Filter log sesuai tanggal terpilih
+            WHERE DATE(el.created_at) = ?
             ORDER BY el.created_at DESC 
             LIMIT 20
         `, [targetDate]);
 
-        const trafficData = [10, 20, 45, 80, 95, 60, 30, 15, 5];
-
-        // Helper konversi detik ke Jam:Menit:Detik
         const formatSisaWaktu = (seconds) => {
             if (seconds <= 0) return "00:00:00";
             const h = Math.floor(seconds / 3600).toString().padStart(2, '0');
@@ -158,7 +143,7 @@ router.get('/monitoring', async (req, res) => {
                 stats: dashboardData.stats, 
                 peserta: pesertaFormatted,
                 logs: logRows,
-                traffic: trafficData
+                traffic: [10, 20, 45, 80, 95, 60, 30, 15, 5]
             }
         });
 

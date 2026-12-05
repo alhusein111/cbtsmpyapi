@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider } from './context/AuthContext';
 import { Toaster } from 'sonner';
@@ -26,11 +27,86 @@ import DetailSiswa from './pages/hasil/DetailSiswa';
 import FullActivityLog from './pages/exams/FullActivityLog';
 import KehadiranUjian from './pages/hasil/KehadiranUjian';
 
-
 const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'; 
 const socket = io(backendUrl); 
 
 function App() {
+  useEffect(() => {
+    let isChecking = false;
+
+    const checkAppVersion = async () => {
+      // Lewati jika offline atau sedang di ruang pengerjaan ujian agar tidak mengganggu siswa
+      if (!navigator.onLine || isChecking) return;
+      if (window.location.pathname.startsWith('/cbt-arena')) return;
+
+      isChecking = true;
+      try {
+        const response = await fetch(`/version.json?t=${Date.now()}`, {
+          cache: 'no-store',
+          headers: {
+            'Cache-Control': 'no-cache, no-store, must-revalidate',
+            'Pragma': 'no-cache'
+          }
+        });
+
+        if (!response.ok) return;
+        const data = await response.json();
+        const latestVersion = String(data?.version || '');
+        if (!latestVersion) return;
+
+        const currentVersion = localStorage.getItem('cbt_app_version');
+
+        // Kunjungan pertama kali: simpan versi aktif tanpa reload
+        if (!currentVersion) {
+          localStorage.setItem('cbt_app_version', latestVersion);
+          return;
+        }
+
+        // Jika versi di server berbeda dengan versi yang tersimpan di WebView/browser
+        if (currentVersion !== latestVersion) {
+          // Cegah infinite reload loop
+          const alreadyReloadedFor = sessionStorage.getItem('cbt_reloaded_version');
+          if (alreadyReloadedFor === latestVersion) return;
+
+          sessionStorage.setItem('cbt_reloaded_version', latestVersion);
+          localStorage.setItem('cbt_app_version', latestVersion);
+
+          // Bersihkan cache tampilan lama, pertahankan cache gambar soal & localStorage
+          if ('caches' in window) {
+            const cacheNames = await caches.keys();
+            await Promise.all(
+              cacheNames
+                .filter((name) => name !== 'cbt-media-cache-v1')
+                .map((name) => caches.delete(name))
+            );
+          }
+
+          // Muat ulang bersih dengan cache-buster query
+          const url = new URL(window.location.href);
+          url.searchParams.set('v', latestVersion);
+          window.location.replace(url.toString());
+        }
+      } catch (err) {
+        // Abaikan diam-diam jika jaringan tidak stabil
+      } finally {
+        isChecking = false;
+      }
+    };
+
+    checkAppVersion();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        checkAppVersion();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, []);
+
   return (
     <BrowserRouter>
       <Toaster richColors position="top-right" /> 
@@ -53,14 +129,12 @@ function App() {
               {/* 2. RUTE DASHBOARD & ADMIN (DENGAN MAIN LAYOUT)            */}
               {/* ========================================================= */}
               <Route path="/" element={<MainLayout />}>
-                {/* HANYA ADA SATU ROUTE INDEX (DASHBOARD) SEKARANG */}
                 <Route index element={<Dashboard socket={socket} />} />
                 
                 <Route path="master/siswa" element={<ManajemenSiswa />} />
                 <Route path="master/staf" element={<ManajemenStaf />} />
                 <Route path="master/kelasmapel" element={<ManajemenKelasMapel />} />
                 
-                {/* HANYA ADA SATU ROUTE EXAMS/LIVE SEKARANG */}
                 <Route path="exams/live" element={<LiveMonitoring socket={socket} />} />
                 <Route path="/admin/logs" element={<FullActivityLog />} />
 

@@ -1,10 +1,12 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { Clock, AlertTriangle, LogOut, Map, CheckCircle2, ChevronLeft, ChevronRight, Play, Info } from 'lucide-react';
-import api from '../../api/axiosConfig'; // Sesuaikan path axios Anda
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
+import { 
+  Clock, AlertTriangle, LogOut, CheckCircle2, ChevronLeft, ChevronRight, 
+  Play, Info, Wifi, WifiOff, RefreshCw, CloudCheck, CloudUpload, ShieldAlert, Send
+} from 'lucide-react';
+import api from '../../api/axiosConfig';
 import { toast } from 'sonner';
 import Swal from 'sweetalert2';
-
 import { io } from 'socket.io-client';
 
 // === HELPER FUNCTIONS ===
@@ -17,77 +19,191 @@ const stripHtml = (html) => {
 
 const fixImageUrl = (imagePath) => {
   if (!imagePath) return '';
-  // Kalau path udah format web atau base64, biarkan saja
   if (imagePath.startsWith('http') || imagePath.startsWith('data:image')) return imagePath;
-  
-  const backendUrl = import.meta.env.VITE_API_URL?.replace(/\/$/, '') || ''; 
-  // Gabungkan URL backend dengan path gambar
+  const backendUrl = import.meta.env.VITE_API_URL?.replace(/\/$/, '') || '';
   return imagePath.startsWith('/') ? `${backendUrl}${imagePath}` : `${backendUrl}/uploads/soal/${imagePath}`;
 };
 
 const fixHTMLContent = (html) => {
   if (!html) return '';
   const backendUrl = import.meta.env.VITE_API_URL?.replace(/\/$/, '') || '';
-  // Memperbaiki src gambar di dalam string HTML agar mengarah ke backend yang benar
   return html.replace(/src="(\/[^"]+)"/g, `src="${backendUrl}$1"`);
 };
 
+// Jembatan ke Android WebView untuk membuka sementara gembok Kiosk Mode saat butuh menyambungkan Wi-Fi/Hotspot
+const setAndroidRescueMode = (enabled) => {
+  try {
+    if (window.AndroidCBT && typeof window.AndroidCBT.setNetworkRescueMode === 'function') {
+      window.AndroidCBT.setNetworkRescueMode(Boolean(enabled));
+    }
+  } catch (e) {
+    // Abaikan jika dibuka dari browser non-Android
+  }
+};
+
+// Cek apakah jadwal pada paket soal lokal sudah melewati batas waktu selesai
+const isScheduleExpiredLocal = (scheduleObj) => {
+  if (!scheduleObj?.tanggal_ujian || !scheduleObj?.waktu_selesai) return false;
+  try {
+    const datePart = typeof scheduleObj.tanggal_ujian === 'string'
+      ? scheduleObj.tanggal_ujian.split('T')[0]
+      : new Date(scheduleObj.tanggal_ujian).toISOString().split('T')[0];
+    const [year, month, day] = datePart.split('-').map(Number);
+    const [endH, endM, endS = 59] = String(scheduleObj.waktu_selesai).split(':').map(Number);
+    const endDt = new Date(year, month - 1, day, endH, endM, endS);
+    return new Date() > endDt;
+  } catch (e) {
+    return false;
+  }
+};
+
+// Preload semua gambar soal & opsi agar tetap muncul meski koneksi terputus
+const preloadExamImages = (daftarSoal) => {
+  if (!Array.isArray(daftarSoal)) return;
+  const urls = new Set();
+  daftarSoal.forEach(item => {
+    if (item.soal?.gambar_soal) urls.add(fixImageUrl(item.soal.gambar_soal));
+    if (item.soal?.teks_soal) {
+      const matches = fixHTMLContent(item.soal.teks_soal).match(/src="([^"]+)"/g) || [];
+      matches.forEach(m => urls.add(m.replace(/^src="|"/g, '')));
+    }
+    (item.pilihan || []).forEach(p => {
+      if (p.gambar_opsi) urls.add(fixImageUrl(p.gambar_opsi));
+      if (p.gambar_kiri) urls.add(fixImageUrl(p.gambar_kiri));
+      if (p.gambar_kanan) urls.add(fixImageUrl(p.gambar_kanan));
+    });
+  });
+  urls.forEach(url => {
+    if (url) {
+      const img = new Image();
+      img.src = url;
+    }
+  });
+};
+
 const BASE_URL = import.meta.env.VITE_API_URL;
-const socket = io(BASE_URL);
-// =======================
+const socket = io(BASE_URL, { autoConnect: true, reconnection: true });
 
 const CbtArena = () => {
   const { examId } = useParams();
+  const [searchParams] = useSearchParams();
   const navigate = useNavigate();
 
+  const isSubmitPendingParam = searchParams.get('submitPending') === '1';
+
+  const storedUser = JSON.parse(localStorage.getItem('user') || '{}');
+  const siswaId = storedUser?.id || storedUser?.siswa_id || 'guest';
+  const VAULT_KEY = `cbt_vault_${examId}_${siswaId}`; 
+
   // === STATE LOBBY & INFORMASI HEADER ===
-  const [isInLobby, setIsInLobby] = useState(true);
+  const [isInLobby, setIsInLobby] = useState(!isSubmitPendingParam);
+  const [isPendingSubmitMode, setIsPendingSubmitMode] = useState(isSubmitPendingParam);
+  const [isDownloadingExam, setIsDownloadingExam] = useState(false);
   const [infoUjian, setInfoUjian] = useState({ jenis_ujian: 'CBT Arena', nama_mapel: 'Ujian Aktif' });
   const [infoSiswa, setInfoSiswa] = useState({ nama: 'Nama Siswa', identitas: 'NIS/No', kelas: '' });
 
-  // === STATE UJIAN UTAMA ===
+  // === STATE PAKET SOAL LOKAL (OFFLINE-FIRST) ===
   const [studentExamId, setStudentExamId] = useState(null);
+  const [allQuestions, setAllQuestions] = useState([]);
+  const [answersMap, setAnswersMap] = useState({});
+  const [nomorAktif, setNomorAktif] = useState(1);
+
+  // State UI soal yang sedang tampil
   const [soalAktif, setSoalAktif] = useState(null);
   const [pilihan, setPilihan] = useState([]);
-  const [navigasi, setNavigasi] = useState([]);
-  const [nomorAktif, setNomorAktif] = useState(1);
-  const [jawabanTersimpan, setJawabanTersimpan] = useState(null); 
-  const [jawabanText, setJawabanText] = useState(''); 
+  const [jawabanTersimpan, setJawabanTersimpan] = useState(null);
+  const [jawabanText, setJawabanText] = useState('');
   const [raguRagu, setRaguRagu] = useState(false);
-  const [loading, setLoading] = useState(false);
+
+  // === STATE KONEKSI & ANTREAN SYNC ===
+  const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [syncStatus, setSyncStatus] = useState('synced'); // 'synced' | 'syncing' | 'offline' | 'pending'
+  const [pendingCount, setPendingCount] = useState(0);
+  const dirtyIdsRef = useRef(new Set());
+  const syncTimerRef = useRef(null);
+  const isSyncingRef = useRef(false);
 
   // === STATE KHUSUS MENJODOHKAN (MJ) ===
   const [leftOptions, setLeftOptions] = useState([]);
   const [rightOptions, setRightOptions] = useState([]);
-  const [mjMatches, setMjMatches] = useState([]); 
+  const [mjMatches, setMjMatches] = useState([]);
   const [activeKiri, setActiveKiri] = useState(null);
   const containerMjRef = useRef(null);
   const [linesMj, setLinesMj] = useState([]);
+  const rightOrderCacheRef = useRef({});
   const matchColors = ['#ef4444', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#14b8a6'];
 
   // === STATE WAKTU & TIMER ===
-  const [currentTime, setCurrentTime] = useState(new Date());
   const [durasiTotal, setDurasiTotal] = useState(7200);
   const [sisaWaktu, setSisaWaktu] = useState(7200);
-  const [minWorkTime, setMinWorkTime] = useState(1800); // dalam DETIK
-  const [waktuBerjalan, setWaktuBerjalan] = useState(0); 
-  
-  // === STATE KEAMANAN & MODAL ===
+  const [minWorkTime, setMinWorkTime] = useState(1800);
+  const [waktuBerjalan, setWaktuBerjalan] = useState(0);
+
+  // === STATE KEAMANAN, MODAL SELESAI & RESCUE SUBMIT ===
   const [showModalSelesai, setShowModalSelesai] = useState(false);
   const [tokenKeluar, setTokenKeluar] = useState('');
   const [timeOutMode, setTimeOutMode] = useState(false);
   const [timeoutCountdown, setTimeoutCountdown] = useState(10);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isLocked, setIsLocked] = useState(false); // STATE BARU UNTUK LOCK SYSTEM
+  const [isLocked, setIsLocked] = useState(false);
 
+  // Modal Penyelamat Koneksi saat Gagal Submit Akhir
+  const [showRescueModal, setShowRescueModal] = useState(false);
+  const [rescueForceFlag, setRescueForceFlag] = useState(false);
+  const [rescueRetrySec, setRescueRetrySec] = useState(5);
+  const rescuePayloadRef = useRef({ studentExamId: null, answersMap: null });
+
+  // Sinkronkan mode penyelamat koneksi ke Android Native (buka gembok Kiosk sementara agar bisa tarik Wi-Fi/Hotspot)
+  useEffect(() => {
+    const shouldReleaseKiosk = showRescueModal || isPendingSubmitMode;
+    setAndroidRescueMode(shouldReleaseKiosk);
+  }, [showRescueModal, isPendingSubmitMode]);
+
+  useEffect(() => {
+    return () => {
+      setAndroidRescueMode(false);
+    };
+  }, []);
+
+  // Simpan snapshot terbaru ke LocalStorage setiap ada perubahan
+  const persistVault = useCallback((override = {}) => {
+    try {
+      const currentRaw = localStorage.getItem(VAULT_KEY);
+      const prev = currentRaw ? JSON.parse(currentRaw) : {};
+      const nextPayload = {
+        ...prev,
+        studentExamId,
+        infoUjian,
+        infoSiswa,
+        allQuestions,
+        answersMap,
+        durasiTotal,
+        sisaWaktu,
+        minWorkTime,
+        waktuBerjalan,
+        nomorAktif,
+        dirtyIds: Array.from(dirtyIdsRef.current),
+        updatedAt: Date.now(),
+        ...override
+      };
+      localStorage.setItem(VAULT_KEY, JSON.stringify(nextPayload));
+    } catch (e) {
+      console.warn('Gagal menulis ke localStorage:', e);
+    }
+  }, [VAULT_KEY, studentExamId, infoUjian, infoSiswa, allQuestions, answersMap, durasiTotal, sisaWaktu, minWorkTime, waktuBerjalan, nomorAktif]);
+
+  useEffect(() => {
+    if (!isInLobby && !isPendingSubmitMode && studentExamId && allQuestions.length > 0) {
+      persistVault();
+    }
+  }, [isInLobby, isPendingSubmitMode, studentExamId, allQuestions, answersMap, nomorAktif, persistVault]);
+
+  // Cek KTP Aplikasi Android
   useEffect(() => {
     const userAgent = navigator.userAgent;
     const isMobile = /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(userAgent);
-    
-    // Cek KTP Khusus dari aplikasi Android kita
     const isAppCbt = userAgent.includes("APP_CBT_YAPI");
 
-    // JIKA dia buka di HP, TAPI BUKAN dari aplikasi CBT kita (tidak punya KTP)
     if (isMobile && !isAppCbt) {
       Swal.fire({
         icon: 'warning',
@@ -101,12 +217,223 @@ const CbtArena = () => {
     }
   }, [navigate]);
 
-  const handleMulaiKlik = async () => {
-    // Cek KTP lagi di sini
-    const isAppCbt = navigator.userAgent.includes("APP_CBT_YAPI");
+  // ============================================================================
+  // SYNC ENGINE: KIRIM ANTREAN JAWABAN SAAT ONLINE (LIVE KE MONITORING)
+  // ============================================================================
+  const flushSyncQueue = useCallback(async (customMap = null, customExamId = null) => {
+    const targetExamId = customExamId || studentExamId;
+    const mapSource = customMap || answersMap;
+    const dirtyArray = Array.from(dirtyIdsRef.current);
+
+    if (!targetExamId || dirtyArray.length === 0) {
+      if (navigator.onLine) setSyncStatus('synced');
+      return true;
+    }
+
+    if (!navigator.onLine) {
+      setIsOnline(false);
+      setSyncStatus('offline');
+      setPendingCount(dirtyArray.length);
+      return false;
+    }
+
+    if (isSyncingRef.current) return false;
+    isSyncingRef.current = true;
+    setSyncStatus('syncing');
+
+    const batchPayload = dirtyArray
+      .map(qId => mapSource[qId])
+      .filter(Boolean);
 
     try {
-      // HANYA minta HTML5 Fullscreen JIKA BUKAN dari Aplikasi Android kita (misal: pakai PC/Laptop)
+      const res = await api.put('/api/student/exam/sync-answers', {
+        student_exam_id: targetExamId,
+        answers: batchPayload,
+        last_question_id: batchPayload[batchPayload.length - 1]?.question_id
+      }, { timeout: 10000 });
+
+      if (res.data?.success) {
+        dirtyArray.forEach(id => dirtyIdsRef.current.delete(id));
+        setPendingCount(dirtyIdsRef.current.size);
+        setIsOnline(true);
+        setSyncStatus(dirtyIdsRef.current.size === 0 ? 'synced' : 'pending');
+        persistVault({ dirtyIds: Array.from(dirtyIdsRef.current) });
+        isSyncingRef.current = false;
+        return true;
+      }
+      isSyncingRef.current = false;
+      return false;
+    } catch (err) {
+      isSyncingRef.current = false;
+      if (!err.response) {
+        setIsOnline(false);
+        setSyncStatus('offline');
+      } else {
+        setSyncStatus('pending');
+      }
+      setPendingCount(dirtyIdsRef.current.size);
+      return false;
+    }
+  }, [studentExamId, answersMap, persistVault]);
+
+  // Listener Online / Offline Browser + Auto Sync Periodik
+  useEffect(() => {
+    const handleOnline = () => {
+      setIsOnline(true);
+      if (!isPendingSubmitMode && !showRescueModal) {
+        toast.success('Koneksi internet kembali terhubung! Menyinkronkan jawaban...');
+        flushSyncQueue();
+      }
+
+      const vault = JSON.parse(localStorage.getItem(VAULT_KEY) || '{}');
+      if (vault.pendingLock && vault.studentExamId) {
+        api.post('/api/student/exam/lock-ujian', { student_exam_id: vault.studentExamId })
+          .then(() => {
+            localStorage.removeItem(VAULT_KEY);
+          })
+          .catch(() => {});
+      }
+    };
+
+    const handleOffline = () => {
+      setIsOnline(false);
+      setSyncStatus('offline');
+      if (!isPendingSubmitMode && !showRescueModal) {
+        toast.warning('Koneksi internet terputus! Tenang, soal sudah di HP dan jawaban tersimpan otomatis secara lokal.');
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+
+    const periodicSync = setInterval(() => {
+      if (navigator.onLine && !isPendingSubmitMode && !showRescueModal && dirtyIdsRef.current.size > 0) {
+        flushSyncQueue();
+      }
+    }, 20000);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      clearInterval(periodicSync);
+    };
+  }, [VAULT_KEY, flushSyncQueue, isPendingSubmitMode, showRescueModal]);
+
+  const keluarUjianAman = useCallback(async () => {
+    setAndroidRescueMode(false);
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+    } catch (fsError) {}
+    localStorage.removeItem('student_exam_id');
+    localStorage.removeItem(VAULT_KEY);
+    navigate('/dashboard', { replace: true });
+  }, [VAULT_KEY, navigate]);
+
+  // ============================================================================
+  // SUBMIT UJIAN + MODAL PENYELAMAT KONEKSI (JIKA KUOTA HABIS / OFFLINE)
+  // ============================================================================
+  const submitUjianSelesai = useCallback(async (
+    isForceSubmit = false,
+    overrideAnswersMap = null,
+    overrideExamId = null
+  ) => {
+    if (isSubmitting) return;
+
+    if (!isForceSubmit && !tokenKeluar) {
+      toast.error("Silakan masukkan Token Keluar dari pengawas!");
+      return;
+    }
+
+    const effectiveExamId =
+      overrideExamId ||
+      rescuePayloadRef.current.studentExamId ||
+      studentExamId;
+
+    const effectiveMap =
+      overrideAnswersMap ||
+      rescuePayloadRef.current.answersMap ||
+      answersMap;
+
+    if (!effectiveExamId) {
+      toast.error("ID sesi ujian tidak ditemukan.");
+      return;
+    }
+
+    rescuePayloadRef.current = {
+      studentExamId: effectiveExamId,
+      answersMap: effectiveMap
+    };
+
+    setIsSubmitting(true);
+    setRescueForceFlag(isForceSubmit);
+
+    const allLocalAnswers = Object.values(effectiveMap || {});
+
+    try {
+      const res = await api.post('/api/student/exam/finish', {
+        student_exam_id: effectiveExamId,
+        token_keluar_input: isForceSubmit ? 'FORCE_SUBMIT' : tokenKeluar,
+        keterangan: isForceSubmit ? 'Waktu Habis / Kirim Jawaban Tertunda' : 'Selesai Normal',
+        final_answers: allLocalAnswers
+      }, { timeout: 15000 });
+
+      if (res.data.success || res.data.already_finished) {
+        setShowRescueModal(false);
+        setShowModalSelesai(false);
+        toast.success(res.data.message || "Seluruh jawaban berhasil dikirim & ujian selesai!");
+        keluarUjianAman();
+      } else {
+        toast.error(res.data.message || "Gagal menyelesaikan ujian!");
+        setIsSubmitting(false);
+      }
+    } catch (error) {
+      setIsSubmitting(false);
+
+      // Jika error murni karena KONEKSI TERPUTUS / TIMEOUT (bukan salah token keluar)
+      if (!error.response) {
+        setAndroidRescueMode(true);
+        setIsOnline(false);
+        setSyncStatus('offline');
+        setShowModalSelesai(false);
+        setShowRescueModal(true);
+        setRescueRetrySec(5);
+        return;
+      }
+
+      const errorMsg = error.response?.data?.message || "Terjadi kesalahan pada server!";
+      if (errorMsg.toLowerCase().includes("sudah diselesaikan") || errorMsg.toLowerCase().includes("selesai")) {
+        keluarUjianAman();
+      } else {
+        toast.error(errorMsg);
+      }
+    }
+  }, [isSubmitting, tokenKeluar, studentExamId, answersMap, keluarUjianAman]);
+
+  // Auto-retry saat Modal Penyelamat Koneksi terbuka
+  useEffect(() => {
+    if (!showRescueModal || isSubmitting) return;
+
+    const timer = setInterval(() => {
+      setRescueRetrySec(prev => {
+        if (prev <= 1) {
+          if (navigator.onLine) {
+            submitUjianSelesai(rescueForceFlag);
+          }
+          return 5;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    return () => clearInterval(timer);
+  }, [showRescueModal, isSubmitting, rescueForceFlag, submitUjianSelesai]);
+
+  // ============================================================================
+  // MULAI UJIAN & UNDUH PAKET SOAL SEKALIGUS
+  // ============================================================================
+  const handleMulaiKlik = async () => {
+    const isAppCbt = navigator.userAgent.includes("APP_CBT_YAPI");
+    try {
       if (!isAppCbt) {
         const elem = document.documentElement;
         if (elem.requestFullscreen) {
@@ -114,121 +441,336 @@ const CbtArena = () => {
         }
       }
       setIsInLobby(false);
-      initExam(); 
+      initExam();
     } catch (err) {
       toast.error("Gagal masuk mode Fullscreen. Pastikan browser Anda mengizinkannya.");
     }
   };
 
-  const initExam = async () => {
+  const initExam = useCallback(async () => {
+    setIsDownloadingExam(true);
+    const cachedRaw = localStorage.getItem(VAULT_KEY);
+    let cachedVault = null;
     try {
-      setLoading(true);
-      const resStart = await api.post('/api/student/exam/start', { exam_id: examId });
-      
+      const parsed = cachedRaw ? JSON.parse(cachedRaw) : null;
+      if (parsed && (!parsed.siswaId || String(parsed.siswaId) === String(siswaId))) {
+        cachedVault = parsed;
+      }
+    } catch (e) {
+      cachedVault = null;
+    }
+
+    // JALUR CEPAT (DIRECT FINISH): Jika masuk via "Kirim Jawaban Tertunda" (?submitPending=1)
+    // dan vault lokal sudah menyimpan studentExamId + jawaban, langsung tembak /finish tanpa lewat /start!
+    if (isSubmitPendingParam && cachedVault?.studentExamId) {
+      setAndroidRescueMode(true);
+      setIsPendingSubmitMode(true);
+      setStudentExamId(cachedVault.studentExamId);
+      setInfoUjian(cachedVault.infoUjian || infoUjian);
+      setInfoSiswa(cachedVault.infoSiswa || infoSiswa);
+      setAllQuestions(cachedVault.allQuestions || []);
+      setAnswersMap(cachedVault.answersMap || {});
+      setIsDownloadingExam(false);
+
+      await submitUjianSelesai(true, cachedVault.answersMap || {}, cachedVault.studentExamId);
+      return;
+    }
+
+    try {
+      const resStart = await api.post('/api/student/exam/start', { exam_id: examId }, { timeout: 20000 });
+
       if (resStart.data.success) {
         const dataExam = resStart.data.data;
-        setStudentExamId(dataExam.student_exam_id);
-        localStorage.setItem('student_exam_id', dataExam.student_exam_id);
-        
-        setInfoUjian({
+        const stdExamId = dataExam.student_exam_id;
+        const daftarSoal = dataExam.daftar_soal || [];
+
+        setStudentExamId(stdExamId);
+        localStorage.setItem('student_exam_id', stdExamId);
+
+        const uInfo = {
           jenis_ujian: dataExam.jenis_ujian || 'CBT Arena',
           nama_mapel: dataExam.nama_mapel || 'Ujian Aktif'
-        });
-        setInfoSiswa({
+        };
+        const sInfo = {
           nama: dataExam.nama_siswa || 'Siswa',
           identitas: dataExam.nis || dataExam.no_peserta || 'Peserta',
           kelas: dataExam.kelas || ''
+        };
+        setInfoUjian(uInfo);
+        setInfoSiswa(sInfo);
+
+        const sisa = dataExam.sisa_waktu !== undefined ? dataExam.sisa_waktu : 7200;
+        const total = dataExam.durasi_total || (dataExam.durasi ? dataExam.durasi * 60 : 7200);
+        const minWork = dataExam.min_work_time !== undefined ? dataExam.min_work_time * 60 : 1800;
+
+        setSisaWaktu(sisa);
+        setDurasiTotal(total);
+        setMinWorkTime(minWork);
+        setWaktuBerjalan(Math.max(0, total - sisa));
+
+        // Bangun peta jawaban awal dari server
+        const initialMap = {};
+        daftarSoal.forEach((item) => {
+          const qId = item.soal.id;
+          initialMap[qId] = {
+            question_id: qId,
+            opsi_id: item.jawaban_tersimpan?.opsi_id || null,
+            jawaban_matching: item.jawaban_tersimpan?.jawaban_matching || null,
+            is_doubt: item.ragu_ragu ? 1 : 0
+          };
         });
 
-        if (dataExam.sisa_waktu !== undefined) setSisaWaktu(dataExam.sisa_waktu);
-        if (dataExam.durasi_total !== undefined) setDurasiTotal(dataExam.durasi_total);
-        
-        // Konversi min_work_time (Menit) ke Detik
-        if (dataExam.min_work_time !== undefined) setMinWorkTime(dataExam.min_work_time * 60);
-        
-        fetchNavigasi(dataExam.student_exam_id);
-      }
-    } catch (error) {
-      toast.error(error.response?.data?.message || "Gagal memulai ujian!");
-      if (document.fullscreenElement) document.exitFullscreen?.();
-      navigate('/dashboard');
-    }
-  };
+        // Gabungkan jawaban lokal milik siswa yang sama jika ada antrean belum terkirim
+        if (cachedVault && String(cachedVault.studentExamId) === String(stdExamId) && cachedVault.answersMap) {
+          const cachedDirty = Array.isArray(cachedVault.dirtyIds) ? cachedVault.dirtyIds : [];
+          cachedDirty.forEach((qId) => {
+            if (cachedVault.answersMap[qId]) {
+              initialMap[qId] = cachedVault.answersMap[qId];
+              dirtyIdsRef.current.add(qId);
+            }
+          });
+        }
 
-  const fetchNavigasi = async (stdExamId) => {
-    try {
-      const resNav = await api.get(`/api/student/exam/${stdExamId}/navigasi`);
-      if (resNav.data.success) {
-        setNavigasi(resNav.data.data.peta_soal || []);
-        const lastQId = resNav.data.data.last_question_id;
+        setAllQuestions(daftarSoal);
+        setAnswersMap(initialMap);
+
+        // Jika waktu jadwal sudah habis (mode Kirim Jawaban Tertunda), langsung kirim seluruh jawaban & selesai!
+        const scheduleEnded =
+          isSubmitPendingParam ||
+          Boolean(dataExam.schedule_expired) ||
+          isScheduleExpiredLocal(dataExam);
+
+        if (scheduleEnded) {
+          setAndroidRescueMode(true);
+          setIsPendingSubmitMode(true);
+          if (document.fullscreenElement) {
+            document.exitFullscreen?.().catch(() => {});
+          }
+          await submitUjianSelesai(true, initialMap, stdExamId);
+          return;
+        }
+
         let startNomor = 1;
-        if (lastQId && resNav.data.data.peta_soal) {
-          const matched = resNav.data.data.peta_soal.find(p => p.question_id === lastQId);
-          if (matched) startNomor = matched.nomor_urut;
+        if (dataExam.last_question_id) {
+          const found = daftarSoal.find((d) => d.soal.id === dataExam.last_question_id);
+          if (found) startNomor = found.nomor_urut;
         }
         setNomorAktif(startNomor);
+
+        localStorage.setItem(VAULT_KEY, JSON.stringify({
+          siswaId,
+          examId: Number(examId),
+          studentExamId: stdExamId,
+          tanggal_ujian: dataExam.tanggal_ujian || cachedVault?.tanggal_ujian || null,
+          waktu_mulai: dataExam.waktu_mulai || cachedVault?.waktu_mulai || null,
+          waktu_selesai: dataExam.waktu_selesai || cachedVault?.waktu_selesai || null,
+          infoUjian: uInfo,
+          infoSiswa: sInfo,
+          allQuestions: daftarSoal,
+          answersMap: initialMap,
+          durasiTotal: total,
+          sisaWaktu: sisa,
+          minWorkTime: minWork,
+          waktuBerjalan: Math.max(0, total - sisa),
+          nomorAktif: startNomor,
+          dirtyIds: Array.from(dirtyIdsRef.current),
+          isPrefetchedOnly: false,
+          updatedAt: Date.now()
+        }));
+
+        preloadExamImages(daftarSoal);
+
+        if (dirtyIdsRef.current.size > 0) {
+          setPendingCount(dirtyIdsRef.current.size);
+          flushSyncQueue(initialMap, stdExamId);
+        } else {
+          setSyncStatus('synced');
+        }
       }
     } catch (error) {
-      toast.error("Gagal memuat peta soal.");
-    }
-  };
+      // Fallback jika jaringan mati saat masuk ujian tetapi paket soal sudah diunduh di Dashboard
+      if (!error.response && cachedVault && cachedVault.allQuestions?.length > 0) {
+        const isFirstOfflineStart = Boolean(cachedVault.isPrefetchedOnly);
+        const offlineScheduleExpired = isScheduleExpiredLocal(cachedVault);
 
-  // === USEEFFECT KEAMANAN ===
+        // Blokir jika waktu jadwal sudah habis dan siswa belum pernah mulai mengerjakan
+        if (offlineScheduleExpired && isFirstOfflineStart && !isSubmitPendingParam) {
+          toast.error('Waktu ujian telah berakhir! Anda tidak dapat memulai ujian yang sudah melewati batas jadwal.');
+          if (document.fullscreenElement) document.exitFullscreen?.();
+          navigate('/dashboard', { replace: true });
+          return;
+        }
+
+        setStudentExamId(cachedVault.studentExamId);
+        localStorage.setItem('student_exam_id', cachedVault.studentExamId);
+        setInfoUjian(cachedVault.infoUjian || infoUjian);
+        setInfoSiswa(cachedVault.infoSiswa || infoSiswa);
+        setAllQuestions(cachedVault.allQuestions);
+        setAnswersMap(cachedVault.answersMap || {});
+
+        // Jika waktu jadwal sudah berakhir namun siswa memiliki sesi tertunda, langsung arahkan ke Rescue Submit
+        if (offlineScheduleExpired || isSubmitPendingParam) {
+          setAndroidRescueMode(true);
+          setIsPendingSubmitMode(true);
+          if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+          await submitUjianSelesai(true, cachedVault.answersMap || {}, cachedVault.studentExamId);
+          return;
+        }
+
+        const totalDur = cachedVault.durasiTotal || 7200;
+        const sisa = isFirstOfflineStart ? totalDur : (cachedVault.sisaWaktu || 3600);
+        const berjalan = isFirstOfflineStart ? 0 : (cachedVault.waktuBerjalan || 0);
+
+        setDurasiTotal(totalDur);
+        setSisaWaktu(sisa);
+        setMinWorkTime(cachedVault.minWorkTime || 0);
+        setWaktuBerjalan(berjalan);
+        setNomorAktif(cachedVault.nomorAktif || 1);
+        (cachedVault.dirtyIds || []).forEach((id) => dirtyIdsRef.current.add(id));
+        setPendingCount(dirtyIdsRef.current.size);
+        setIsOnline(false);
+        setSyncStatus('offline');
+
+        localStorage.setItem(VAULT_KEY, JSON.stringify({
+          ...cachedVault,
+          siswaId,
+          examId: Number(examId),
+          isPrefetchedOnly: false,
+          sisaWaktu: sisa,
+          waktuBerjalan: berjalan,
+          offlineStartedAt: cachedVault.offlineStartedAt || Date.now()
+        }));
+
+        toast.info('Memulai ujian menggunakan paket soal yang sudah diunduh (Mode Offline).');
+      } else {
+        setAndroidRescueMode(false);
+        toast.error(error.response?.data?.message || "Gagal memuat paket soal ujian!");
+        if (document.fullscreenElement) document.exitFullscreen?.();
+        navigate('/dashboard', { replace: true });
+      }
+    } finally {
+      setIsDownloadingExam(false);
+    }
+  }, [VAULT_KEY, siswaId, examId, isSubmitPendingParam, submitUjianSelesai, flushSyncQueue, navigate, infoUjian, infoSiswa]);
+
+  // Jalankan otomatis initExam jika masuk dari tombol "Kirim Jawaban Tertunda"
+  const autoPendingTriggeredRef = useRef(false);
   useEffect(() => {
-    if (isInLobby || isLocked || isSubmitting) return; 
+    if (isSubmitPendingParam && !autoPendingTriggeredRef.current) {
+      autoPendingTriggeredRef.current = true;
+      initExam();
+    }
+  }, [isSubmitPendingParam, initExam]);
+
+  // ============================================================================
+  // RENDER SOAL AKTIF DARI MEMORI HP (0ms INSTANT, TANPA REQUEST SERVER)
+  // ============================================================================
+  useEffect(() => {
+    if (isInLobby || isPendingSubmitMode || allQuestions.length === 0) return;
+
+    const currentItem = allQuestions.find(q => q.nomor_urut === nomorAktif) || allQuestions[0];
+    if (!currentItem) return;
+
+    const qId = currentItem.soal.id;
+    const currentTipe = currentItem.tipe_soal || 'PG';
+    const savedAns = answersMap[qId] || {
+      opsi_id: currentItem.jawaban_tersimpan?.opsi_id || null,
+      jawaban_matching: currentItem.jawaban_tersimpan?.jawaban_matching || null,
+      is_doubt: currentItem.ragu_ragu ? 1 : 0
+    };
+
+    setSoalAktif({ ...currentItem.soal, tipe_soal: currentTipe });
+    setPilihan(currentItem.pilihan || []);
+    setActiveKiri(null);
+    setLinesMj([]);
+
+    const lowerTipe = currentTipe.toLowerCase();
+    if (lowerTipe === 'mj' || lowerTipe === 'matching' || lowerTipe === 'menjodohkan') {
+      const kiri = (currentItem.pilihan || []).map(p => ({
+        id: p.id,
+        teks: p.kunci_kiri,
+        gambar: p.gambar_kiri || p.gambar_opsi || p.gambar
+      }));
+      const kanan = (currentItem.pilihan || []).map(p => ({
+        id: p.id,
+        teks: p.kunci_kanan,
+        gambar: p.gambar_kanan || p.gambar_opsi || p.gambar
+      }));
+
+      setLeftOptions(kiri);
+
+      if (!rightOrderCacheRef.current[qId]) {
+        rightOrderCacheRef.current[qId] = [...kanan].sort(() => Math.random() - 0.5);
+      }
+      setRightOptions(rightOrderCacheRef.current[qId]);
+
+      let parsedMatches = [];
+      const savedDb = savedAns.jawaban_matching || '';
+      if (typeof savedDb === 'string' && savedDb.includes(':')) {
+        const pairs = savedDb.split('|');
+        pairs.forEach(pair => {
+          const [tKiri, tKanan] = pair.split(':');
+          const objKiri = kiri.find(k => stripHtml(k.teks) === stripHtml(tKiri));
+          const objKanan = kanan.find(k => stripHtml(k.teks) === stripHtml(tKanan));
+          if (objKiri && objKanan) {
+            parsedMatches.push({ kiri: objKiri, kanan: objKanan });
+          }
+        });
+      }
+      setMjMatches(parsedMatches);
+      setJawabanText(savedDb);
+      setJawabanTersimpan(null);
+    } else {
+      setJawabanTersimpan(savedAns.opsi_id || null);
+      setJawabanText(savedAns.jawaban_matching || '');
+      setMjMatches([]);
+    }
+
+    setRaguRagu(savedAns.is_doubt === 1 || savedAns.is_doubt === true);
+  }, [nomorAktif, allQuestions, isInLobby, isPendingSubmitMode]);
+
+  // ============================================================================
+  // KEAMANAN ANTI-CHEAT (NONAKTIF SAAT MODE KIRIM TERTUNDA / RESCUE KONEKSI)
+  // ============================================================================
+  useEffect(() => {
+    if (isInLobby || isPendingSubmitMode || showRescueModal || isLocked || isSubmitting) return;
 
     const handlePelanggaran = async () => {
-      setIsLocked(true); 
-      
+      setIsLocked(true);
+
       const forceExitFullscreen = async () => {
         try {
-          if (document.fullscreenElement) {
-            await document.exitFullscreen();
-          }
-        } catch (err) {
-          console.warn("Abaikan error exit fullscreen:", err);
-        }
+          if (document.fullscreenElement) await document.exitFullscreen();
+        } catch (err) {}
       };
 
+      persistVault({ pendingLock: true });
+
       try {
-          const token = localStorage.getItem('token'); 
-          await api.post('/api/student/exam/lock-ujian', 
-              { student_exam_id: studentExamId },
-              { headers: { 'Authorization': `Bearer ${token}` } }
-          );
-
-          Swal.fire({
-            icon: 'error',
-            title: '🚫 PELANGGARAN TERDETEKSI!',
-            text: 'Anda terdeteksi meminimize browser atau pindah tab. Ujian Anda telah dikunci oleh sistem. Silakan lapor Pengawas!',
-            confirmButtonText: 'Keluar',
-            allowOutsideClick: false
-          }).then(async () => {
-            await forceExitFullscreen(); 
-            navigate('/login', { replace: true }); 
-          });
-
+        await api.post('/api/student/exam/lock-ujian', { student_exam_id: studentExamId }, { timeout: 6000 });
+        localStorage.removeItem(VAULT_KEY);
       } catch (error) {
-          console.error("Gagal mengunci ujian:", error);
-          Swal.fire({
-            icon: 'error',
-            title: 'Pelanggaran',
-            text: 'Terjadi pelanggaran. Anda dikeluarkan dari mode ujian secara paksa.',
-            confirmButtonText: 'Keluar',
-            allowOutsideClick: false
-          }).then(async () => {
-            await forceExitFullscreen(); 
-            navigate('/login', { replace: true }); 
-          });
+        console.warn("Pelanggaran dicatat lokal (mode offline):", error);
       }
+
+      Swal.fire({
+        icon: 'error',
+        title: '🚫 PELANGGARAN TERDETEKSI!',
+        text: 'Anda terdeteksi meminimize browser atau pindah tab. Ujian Anda telah dikunci oleh sistem. Silakan lapor Pengawas!',
+        confirmButtonText: 'Keluar',
+        allowOutsideClick: false
+      }).then(async () => {
+        await forceExitFullscreen();
+        navigate('/login', { replace: true });
+      });
     };
 
     const preventDefaultActions = (e) => e.preventDefault();
     const handleKeyDown = (e) => {
       if (
-        e.key === 'F12' || 
-        (e.ctrlKey && e.shiftKey && (e.key === 'I' || e.key === 'i' || e.key === 'J' || e.key === 'j' || e.key === 'C' || e.key === 'c')) || 
-        (e.ctrlKey && (e.key === 'U' || e.key === 'u' || e.key === 'C' || e.key === 'c' || e.key === 'V' || e.key === 'v'))
+        e.key === 'F12' ||
+        (e.ctrlKey && e.shiftKey && ['I', 'i', 'J', 'j', 'C', 'c'].includes(e.key)) ||
+        (e.ctrlKey && ['U', 'u', 'C', 'c', 'V', 'v'].includes(e.key))
       ) {
         e.preventDefault();
       }
@@ -257,10 +799,9 @@ const CbtArena = () => {
       }
     };
 
-    const handleAndroidPelanggaran = (e) => {
-      console.log("ALARM DARI ANDROID: ", e.detail);
+    const handleAndroidPelanggaran = () => {
       if (!timeOutMode && !isSubmitting) {
-        handlePelanggaran(); 
+        handlePelanggaran();
       }
     };
 
@@ -270,7 +811,7 @@ const CbtArena = () => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('blur', handleBlur);
     window.addEventListener('pelanggaran_terdeteksi', handleAndroidPelanggaran);
-    
+
     return () => {
       document.removeEventListener('contextmenu', preventDefaultActions);
       document.removeEventListener('keydown', handleKeyDown);
@@ -279,118 +820,46 @@ const CbtArena = () => {
       window.removeEventListener('blur', handleBlur);
       window.removeEventListener('pelanggaran_terdeteksi', handleAndroidPelanggaran);
     };
-  }, [isInLobby, timeOutMode, navigate, studentExamId, isLocked, isSubmitting]);
+  }, [isInLobby, isPendingSubmitMode, showRescueModal, timeOutMode, navigate, studentExamId, isLocked, isSubmitting, persistVault, VAULT_KEY]);
 
-  // === USEEFFECT LOAD SOAL ===
-  useEffect(() => {
-    const loadSoal = async () => {
-      if (!studentExamId || isInLobby) return;
-      try {
-        setLoading(true);
-        setJawabanTersimpan(null);
-        setJawabanText('');
-        setRaguRagu(false);
-        setActiveKiri(null);
-        setMjMatches([]);
-        setLinesMj([]);
-
-        const resSoal = await api.get(`/api/student/exam/${studentExamId}/soal/${nomorAktif}`);
-        if (resSoal.data.success) {
-          const data = resSoal.data.data;
-          const currentTipe = data.tipe_soal || data.soal?.tipe_soal || 'PG';
-          setSoalAktif({ ...data.soal, tipe_soal: currentTipe }); 
-          setPilihan(data.pilihan || []);
-
-          if (currentTipe === 'MJ' || currentTipe === 'matching' || currentTipe === 'menjodohkan') {
-              // Kita bawa semua properti dari DB (dengan ...p) atau spesifik tentukan properti gambarnya
-                const kiri = (data.pilihan || []).map(p => ({ 
-                    id: p.id, 
-                    teks: p.kunci_kiri,
-                    gambar: p.gambar_kiri || p.gambar_opsi || p.gambar // Sesuaikan dengan nama field di database/backend untuk gambar kiri
-                }));
-
-                const kanan = (data.pilihan || []).map(p => ({ 
-                    id: p.id, 
-                    teks: p.kunci_kanan,
-                    gambar: p.gambar_kanan || p.gambar_opsi || p.gambar // Sesuaikan dengan nama field di database/backend untuk gambar kanan
-                }));
-              setLeftOptions(kiri);
-              
-              const shuffledKanan = [...kanan].sort(() => Math.random() - 0.5);
-              setRightOptions(shuffledKanan);
-
-              let parsedMatches = [];
-              const savedDb = data.jawaban_tersimpan?.jawaban_matching || ''; 
-              if (typeof savedDb === 'string' && savedDb.includes(':')) {
-                  const pairs = savedDb.split('|');
-                  pairs.forEach(pair => {
-                      const [tKiri, tKanan] = pair.split(':');
-                      const objKiri = kiri.find(k => stripHtml(k.teks) === stripHtml(tKiri));
-                      const objKanan = kanan.find(k => stripHtml(k.teks) === stripHtml(tKanan));
-                      if (objKiri && objKanan) {
-                          parsedMatches.push({ kiri: objKiri, kanan: objKanan });
-                      }
-                  });
-              }
-              setMjMatches(parsedMatches);
-              setJawabanText(savedDb);
-          } else {
-              setJawabanTersimpan(data.jawaban_tersimpan?.opsi_id || null); 
-              setJawabanText(data.jawaban_tersimpan?.jawaban_esai || '');
-          }
-          setRaguRagu(data.ragu_ragu || false);
-        }
-      } catch (error) {
-        toast.error("Gagal memuat soal nomor " + nomorAktif);
-      } finally {
-        setLoading(false);
-      }
-    };
-    loadSoal();
-  }, [nomorAktif, studentExamId, isInLobby]);
-
-  const updateLines = () => {
+  // Garis Menjodohkan
+  const updateLines = useCallback(() => {
     if (!containerMjRef.current || mjMatches.length === 0) {
       setLinesMj([]);
       return;
     }
     const containerRect = containerMjRef.current.getBoundingClientRect();
     const newLines = mjMatches.map((match, idx) => {
-        const nodeKiri = document.getElementById(`node-kiri-${match.kiri.id}`);
-        const nodeKanan = document.getElementById(`node-kanan-${match.kanan.id}`);
-        if (nodeKiri && nodeKanan) {
-            const rectKiri = nodeKiri.getBoundingClientRect();
-            const rectKanan = nodeKanan.getBoundingClientRect();
-            return {
-                x1: rectKiri.left - containerRect.left + (rectKiri.width / 2),
-                y1: rectKiri.top - containerRect.top + (rectKiri.height / 2),
-                x2: rectKanan.left - containerRect.left + (rectKanan.width / 2),
-                y2: rectKanan.top - containerRect.top + (rectKanan.height / 2),
-                color: matchColors[idx % matchColors.length]
-            };
-        }
-        return null;
+      const nodeKiri = document.getElementById(`node-kiri-${match.kiri.id}`);
+      const nodeKanan = document.getElementById(`node-kanan-${match.kanan.id}`);
+      if (nodeKiri && nodeKanan) {
+        const rectKiri = nodeKiri.getBoundingClientRect();
+        const rectKanan = nodeKanan.getBoundingClientRect();
+        return {
+          x1: rectKiri.left - containerRect.left + (rectKiri.width / 2),
+          y1: rectKiri.top - containerRect.top + (rectKiri.height / 2),
+          x2: rectKanan.left - containerRect.left + (rectKanan.width / 2),
+          y2: rectKanan.top - containerRect.top + (rectKanan.height / 2),
+          color: matchColors[idx % matchColors.length]
+        };
+      }
+      return null;
     }).filter(Boolean);
     setLinesMj(newLines);
-  };
+  }, [mjMatches]);
 
   useEffect(() => {
-    const timerId = setTimeout(updateLines, 100); 
+    const timerId = setTimeout(updateLines, 100);
     window.addEventListener('resize', updateLines);
-    return () => { 
-      clearTimeout(timerId); 
-      window.removeEventListener('resize', updateLines); 
+    return () => {
+      clearTimeout(timerId);
+      window.removeEventListener('resize', updateLines);
     };
-  }, [mjMatches, leftOptions, rightOptions]);
+  }, [updateLines, leftOptions, rightOptions]);
 
+  // Timer Hitung Mundur
   useEffect(() => {
-    if (isInLobby) return;
-    const clockTimer = setInterval(() => setCurrentTime(new Date()), 1000);
-    return () => clearInterval(clockTimer);
-  }, [isInLobby]);
-
-  useEffect(() => {
-    if (isInLobby || timeOutMode) return; 
+    if (isInLobby || isPendingSubmitMode || timeOutMode || isDownloadingExam) return;
 
     const timer = setInterval(() => {
       setSisaWaktu(prev => {
@@ -404,78 +873,96 @@ const CbtArena = () => {
     }, 1000);
 
     return () => clearInterval(timer);
-  }, [isInLobby, timeOutMode]); 
+  }, [isInLobby, isPendingSubmitMode, timeOutMode, isDownloadingExam]);
 
   useEffect(() => {
     let to;
     if (timeOutMode) {
       if (timeoutCountdown > 0) {
         to = setTimeout(() => setTimeoutCountdown(prev => prev - 1), 1000);
-      } else if (timeoutCountdown === 0) {
-        if (!isSubmitting) {
-          submitUjianSelesai(true); 
-        }
+      } else if (timeoutCountdown === 0 && !isSubmitting) {
+        submitUjianSelesai(true);
       }
     }
-    return () => {
-      if (to) clearTimeout(to);
-    };
-  }, [timeOutMode, timeoutCountdown]);
+    return () => { if (to) clearTimeout(to); };
+  }, [timeOutMode, timeoutCountdown, isSubmitting, submitUjianSelesai]);
 
   const getQuestionType = () => {
     const type = (soalAktif?.tipe_soal || soalAktif?.jenis_soal || '').toLowerCase();
     if (type === 'essay' || type === 'uraian') return 'essay';
     if (type === 'menjodohkan' || type === 'matching' || type === 'mj') return 'menjodohkan';
     if (type === 'bs' || type === 'benar_salah' || type === 'benarsalah' || type === 'benar-salah') return 'bs';
-    return 'pg'; 
+    return 'pg';
   };
 
-  const saveAnswerToDB = async (opsiId = null, textValue = null, isDoubt = raguRagu) => {
-    const qType = getQuestionType();
-    const isTextBased = qType === 'essay' || qType === 'menjodohkan';
-    const currentNomor = nomorAktif;
+  // ============================================================================
+  // SIMPAN JAWABAN KE LOKAL INSTAN + TRIGGER LIVE SYNC (DEBOUNCE 1.2 DETIK)
+  // ============================================================================
+  const recordAnswerLocally = (opsiId = null, textValue = null, isDoubt = raguRagu) => {
     const currentQuestionId = soalAktif?.id;
-    
-    setNavigasi(prev => prev.map(n => 
-      n.nomor_urut === currentNomor 
-        ? { ...n, sudah_dijawab: isTextBased ? (textValue && textValue.trim().length > 0) : !!opsiId, ragu_ragu: isDoubt } 
-        : n
-    ));
+    if (!currentQuestionId) return;
 
-    try {
-      await api.put('/api/student/exam/save-answer', {
-        student_exam_id: studentExamId,
-        question_id: currentQuestionId,
-        opsi_id: (qType === 'pg' || qType === 'bs') ? opsiId : null,
-        jawaban_esai: qType === 'essay' ? textValue : null,
-        jawaban_matching: qType === 'menjodohkan' ? textValue : null,
-        is_doubt: isDoubt
-      });
-    } catch (error) {
-      toast.error('Gagal auto-save. Cek koneksi Anda!');
+    const qType = getQuestionType();
+    const updatedEntry = {
+      question_id: currentQuestionId,
+      opsi_id: (qType === 'pg' || qType === 'bs') ? opsiId : null,
+      jawaban_matching: (qType === 'menjodohkan' || qType === 'essay') ? textValue : null,
+      is_doubt: isDoubt ? 1 : 0
+    };
+
+    dirtyIdsRef.current.add(currentQuestionId);
+    setPendingCount(dirtyIdsRef.current.size);
+
+    const nextMap = {
+      ...answersMap,
+      [currentQuestionId]: updatedEntry
+    };
+    setAnswersMap(nextMap);
+
+    persistVault({
+      answersMap: nextMap,
+      dirtyIds: Array.from(dirtyIdsRef.current)
+    });
+
+    if (navigator.onLine) {
+      setSyncStatus('pending');
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        flushSyncQueue(nextMap, studentExamId);
+      }, 1200);
+    } else {
+      setIsOnline(false);
+      setSyncStatus('offline');
     }
   };
 
   const handlePilihJawabanPG = (opsiId) => {
     setJawabanTersimpan(opsiId);
-    saveAnswerToDB(opsiId, null, raguRagu);
+    recordAnswerLocally(opsiId, null, raguRagu);
   };
-  const handleBlurTextBased = () => saveAnswerToDB(null, jawabanText, raguRagu);
+
+  const handleBlurTextBased = () => {
+    recordAnswerLocally(null, jawabanText, raguRagu);
+  };
+
   const handleToggleRagu = () => {
     const newVal = !raguRagu;
     setRaguRagu(newVal);
-    saveAnswerToDB(jawabanTersimpan, jawabanText, newVal);
+    recordAnswerLocally(jawabanTersimpan, jawabanText, newVal);
   };
+
   const handleNavigasiSoal = (targetNomor) => {
     const qType = getQuestionType();
-    if (qType === 'essay' || qType === 'menjodohkan') saveAnswerToDB(null, jawabanText, raguRagu);
+    if (qType === 'essay' || qType === 'menjodohkan') {
+      recordAnswerLocally(null, jawabanText, raguRagu);
+    }
     setNomorAktif(targetNomor);
   };
 
   const handleKlikKiriMJ = (kiriObj) => setActiveKiri(kiriObj);
   const handleKlikKananMJ = (kananObj) => {
     if (!activeKiri) {
-      toast.info("Pilih penyataan di kotak kiri terlebih dahulu!");
+      toast.info("Pilih pernyataan di kotak kiri terlebih dahulu!");
       return;
     }
     let newMatches = mjMatches.filter(m => m.kiri.id !== activeKiri.id && m.kanan.id !== kananObj.id);
@@ -485,58 +972,105 @@ const CbtArena = () => {
 
     const stringForDb = newMatches.map(m => `${stripHtml(m.kiri.teks)}:${stripHtml(m.kanan.teks)}`).join('|');
     setJawabanText(stringForDb);
-    saveAnswerToDB(null, stringForDb, raguRagu);
+    recordAnswerLocally(null, stringForDb, raguRagu);
   };
 
-  const keluarUjianAman = async () => {
-    try {
-      if (document.fullscreenElement) {
-        await document.exitFullscreen();
+  // Socket Listener untuk Force Finish / Force Logout dari Pengawas
+  useEffect(() => {
+    if (siswaId && siswaId !== 'guest') {
+      socket.emit('student:join', { siswa_id: siswaId, exam_id: Number(examId) });
+    }
+    if (examId) {
+      socket.emit('exam:join', { exam_id: Number(examId) });
+    }
+
+    const handleForceFinishEvent = (data) => {
+      if (!data?.student_exam_id || String(data.student_exam_id) === String(studentExamId)) {
+        setAndroidRescueMode(false);
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        }
+        localStorage.removeItem(VAULT_KEY);
+        Swal.fire({
+          title: 'Ujian Dihentikan!',
+          text: 'Waktu / Sesi ujian Anda telah diakhiri oleh Pengawas.',
+          icon: 'warning',
+          confirmButtonText: 'Kembali ke Dashboard',
+          confirmButtonColor: '#4f46e5',
+          allowOutsideClick: false,
+          allowEscapeKey: false,
+        }).then(() => {
+          navigate('/dashboard', { replace: true });
+        });
       }
-    } catch (fsError) {
-      console.warn("Abaikan error exit fullscreen:", fsError);
-    }
-    localStorage.removeItem('student_exam_id'); 
-    navigate('/dashboard', { replace: true });
-  };
+    };
 
-  const submitUjianSelesai = async (isForceSubmit = false) => {
-    if (isSubmitting) return;
+    const handleLiveQuestionUpdate = (payload) => {
+      if (!payload || String(payload.exam_id) !== String(examId)) return;
 
-    if (!isForceSubmit && !tokenKeluar) {
-      toast.error("Silakan masukkan Token Keluar dari pengawas!");
-      return;
-    }
+      setAllQuestions((prevQuestions) => {
+        let updatedNomor = null;
 
-    setIsSubmitting(true);
-    try {
-      const token = localStorage.getItem('token');
+        const nextQuestions = prevQuestions.map((qItem) => {
+          if (String(qItem.soal?.id) === String(payload.question_id)) {
+            updatedNomor = qItem.nomor_urut;
 
-      const res = await api.post('/api/student/exam/finish', {
-        student_exam_id: studentExamId,
-        token_keluar_input: isForceSubmit ? 'FORCE_SUBMIT' : tokenKeluar,
-        keterangan: isForceSubmit ? 'Waktu Habis / Force Submit' : 'Selesai Normal'
-      }, {
-        headers: { 'Authorization': `Bearer ${token}` }
+            let updatedPilihan = qItem.pilihan;
+            if (Array.isArray(payload.pilihan) && payload.pilihan.length > 0) {
+              const incomingMap = new Map(payload.pilihan.map((opt) => [String(opt.id), opt]));
+              const existingIds = new Set(qItem.pilihan.map((opt) => String(opt.id)));
+
+              const preservedOrder = qItem.pilihan
+                .filter((opt) => incomingMap.has(String(opt.id)))
+                .map((opt) => ({ ...opt, ...incomingMap.get(String(opt.id)) }));
+
+              const newlyAdded = payload.pilihan.filter((opt) => !existingIds.has(String(opt.id)));
+              updatedPilihan = [...preservedOrder, ...newlyAdded];
+            }
+
+            return {
+              ...qItem,
+              tipe_soal: payload.tipe_soal || qItem.tipe_soal,
+              soal: {
+                ...qItem.soal,
+                ...payload.soal
+              },
+              pilihan: updatedPilihan
+            };
+          }
+          return qItem;
+        });
+
+        try {
+          const rawVault = localStorage.getItem(VAULT_KEY);
+          if (rawVault) {
+            const parsedVault = JSON.parse(rawVault);
+            if (!parsedVault.siswaId || String(parsedVault.siswaId) === String(siswaId)) {
+              parsedVault.allQuestions = nextQuestions;
+              parsedVault.updatedAt = Date.now();
+              localStorage.setItem(VAULT_KEY, JSON.stringify(parsedVault));
+            }
+          }
+        } catch (e) {}
+
+        if (updatedNomor !== null) {
+          toast.info(`Soal nomor ${updatedNomor} baru saja diperbarui oleh pengajar.`);
+        }
+
+        return nextQuestions;
       });
+    };
 
-      if (res.data.success || res.data.already_finished) {
-        if (!isForceSubmit) toast.success(res.data.message || "Ujian Selesai!");
-        keluarUjianAman(); 
-      } else {
-        toast.error(res.data.message || "Gagal menyelesaikan ujian!");
-        setIsSubmitting(false); 
-      }
-    } catch (error) {
-      const errorMsg = error.response?.data?.message || "Terjadi kesalahan pada server!";
-      if (errorMsg.toLowerCase().includes("sudah diselesaikan") || errorMsg.toLowerCase().includes("selesai")) {
-        keluarUjianAman();
-      } else {
-        toast.error(errorMsg);
-        setIsSubmitting(false); 
-      }
-    }
-  };
+    socket.on('exam:force_finished', handleForceFinishEvent);
+    socket.on('force_logout', handleForceFinishEvent);
+    socket.on('exam:question_updated', handleLiveQuestionUpdate);
+
+    return () => {
+      socket.off('exam:force_finished', handleForceFinishEvent);
+      socket.off('force_logout', handleForceFinishEvent);
+      socket.off('exam:question_updated', handleLiveQuestionUpdate);
+    };
+  }, [studentExamId, siswaId, examId, navigate, VAULT_KEY]);
 
   const formatTime = (seconds) => {
     const validSeconds = Math.max(0, seconds);
@@ -555,56 +1089,96 @@ const CbtArena = () => {
   };
   const timerTheme = getTimerColors();
 
-  // === SOCKET.IO LISTENER ===
+  // ============================================================================
+  // RENDER KHUSUS MODE KIRIM JAWABAN TERTUNDA (WAKTU JADWAL SUDAH BERAKHIR)
+  // ============================================================================
+  if (isPendingSubmitMode) {
+    return (
+      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 z-50 fixed inset-0">
+        {!showRescueModal ? (
+          <div className="bg-white max-w-md w-full rounded-3xl shadow-2xl p-8 text-center space-y-5">
+            <div className="w-20 h-20 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto">
+              <Send size={36} className={isSubmitting || isDownloadingExam ? 'animate-bounce' : ''} />
+            </div>
+            <div className="space-y-2">
+              <h1 className="text-2xl font-black text-slate-800">Mengirim Jawaban Tertunda</h1>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Waktu jadwal ujian telah berakhir. Sistem sedang mengirim seluruh jawaban lokal Anda ke server secara otomatis...
+              </p>
+            </div>
+            <div className="flex justify-center">
+              <div className="w-10 h-10 border-4 border-amber-200 border-t-amber-600 rounded-full animate-spin"></div>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAndroidRescueMode(false);
+                navigate('/dashboard', { replace: true });
+              }}
+              className="text-xs font-bold text-slate-400 hover:text-slate-600"
+            >
+              Kembali ke Dashboard
+            </button>
+          </div>
+        ) : (
+          /* MODAL PENYELAMAT KONEKSI SAAT OFFLINE */
+          <div className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border-2 border-amber-400 text-center space-y-5">
+            <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto animate-pulse">
+              <ShieldAlert size={36} />
+            </div>
 
-  // 1. Fungsi penanganan saat ujian dihentikan
-  const handleForcedFinish = () => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen().catch((err) => console.log(err));
-    }
+            <div className="space-y-2">
+              <h3 className="text-xl md:text-2xl font-black text-slate-800">
+                Koneksi Terputus Saat Mengirim!
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                <strong>Jangan hapus data aplikasi!</strong> Seluruh jawaban Anda <strong>tersimpan 100% aman di memori perangkat</strong>. Gembok layar dibuka sementara — silakan tarik bilah atas untuk mengaktifkan Wi-Fi / Hotspot / Data Seluler, lalu tekan tombol di bawah ini.
+              </p>
+            </div>
 
-    Swal.fire({
-      title: 'Ujian Dihentikan!',
-      text: 'Waktu / Sesi ujian Anda telah diakhiri oleh Pengawas.',
-      icon: 'warning',
-      confirmButtonText: 'Kembali ke Dashboard',
-      confirmButtonColor: '#4f46e5',
-      allowOutsideClick: false,
-      allowEscapeKey: false,
-    }).then(() => {
-      navigate('/dashboard', { replace: true });
-    });
-  };
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600 flex items-center justify-center gap-2">
+              {navigator.onLine ? (
+                <>
+                  <Wifi size={16} className="text-emerald-600" />
+                  <span className="font-semibold text-emerald-700">Sinyal terdeteksi! Mencoba kirim otomatis dalam {rescueRetrySec} detik...</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff size={16} className="text-rose-500" />
+                  <span>Menunggu koneksi internet aktif kembali...</span>
+                </>
+              )}
+            </div>
 
-  // 2. Hubungkan siswa ke Room Socket & Dengarkan Event dari Backend
-  useEffect(() => {
-    // Ambil data user/siswa yang login (sesuaikan dengan lokasi penyimpanan ID siswa Anda)
-    const storedUser = JSON.parse(localStorage.getItem('user') || '{}');
-    const siswaId = storedUser?.id || storedUser?.siswa_id;
+            <button
+              type="button"
+              onClick={() => submitUjianSelesai(true)}
+              disabled={isSubmitting}
+              className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-lg shadow-emerald-200 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <RefreshCw size={20} className={isSubmitting ? 'animate-spin' : ''} />
+              {isSubmitting ? 'Sedang Mengirim ke Server...' : 'Kirim Jawaban ke Server Sekarang'}
+            </button>
 
-    // Join room khusus siswa sesuai handler backend: socket.on('student:join')
-    if (siswaId) {
-      socket.emit('student:join', { siswa_id: siswaId });
-    }
+            <button
+              type="button"
+              onClick={() => {
+                setAndroidRescueMode(false);
+                navigate('/dashboard', { replace: true });
+              }}
+              className="w-full py-2.5 text-xs font-bold text-slate-500 hover:text-slate-700"
+            >
+              Kembali ke Dashboard (Jawaban Tetap Aman di Perangkat)
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
 
-    const handleForceFinishEvent = (data) => {
-      // Jika data dikirim spesifik per student_exam_id atau global
-      if (!data?.student_exam_id || String(data.student_exam_id) === String(studentExamId)) {
-        handleForcedFinish();
-      }
-    };
-
-    // Dengarkan event dari backend
-    socket.on('exam:force_finished', handleForceFinishEvent);
-    socket.on('force_logout', handleForceFinishEvent); // Event dari admin:force_logout di backend
-
-    // Cleanup listener
-    return () => {
-      socket.off('exam:force_finished', handleForceFinishEvent);
-      socket.off('force_logout', handleForceFinishEvent);
-    };
-  }, [studentExamId]);
-
+  // ============================================================================
+  // RENDER LOBBY
+  // ============================================================================
   if (isInLobby) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4 z-50 fixed inset-0">
@@ -614,14 +1188,14 @@ const CbtArena = () => {
           </div>
           <h1 className="text-2xl font-black text-slate-800 mb-2">Persiapan Ujian</h1>
           <p className="text-slate-600 mb-8 text-sm md:text-base leading-relaxed">
-            Halaman ini akan menggunakan mode <strong>Layar Penuh (Fullscreen)</strong>. Pastikan koneksi internet Anda stabil.
+            Seluruh paket soal akan diunduh ke perangkat Anda saat mulai sehingga pengerjaan tetap lancar meski sinyal terganggu.
           </p>
-          <button 
+          <button
             onClick={handleMulaiKlik}
             className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-4 rounded-xl shadow-lg shadow-indigo-200 transition-all flex items-center justify-center gap-2 group"
           >
             <Play size={20} className="group-hover:scale-110 transition-transform" />
-            `MULAI UJIAN SEKARANG`
+            MULAI UJIAN SEKARANG
           </button>
           <button onClick={() => navigate('/dashboard')} className="mt-4 text-slate-500 text-sm font-bold hover:text-slate-800">
             Batal & Kembali ke Dashboard
@@ -629,40 +1203,70 @@ const CbtArena = () => {
         </div>
       </div>
     );
-  } 
+  }
 
   const qType = getQuestionType();
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col select-none fixed inset-0 z-50 overflow-y-auto">
-      
-      {timeOutMode && (
+
+      {/* OVERLAY DOWNLOAD PAKET SOAL (1X SAAT AWAL) */}
+      {isDownloadingExam && (
+        <div className="fixed inset-0 z-60 bg-slate-900/90 flex flex-col justify-center items-center text-white backdrop-blur-md p-6 text-center">
+          <div className="w-16 h-16 border-4 border-indigo-400 border-t-white rounded-full animate-spin mb-5"></div>
+          <h2 className="text-2xl font-black mb-2">Mengunduh Paket Soal ke Perangkat...</h2>
+          <p className="text-slate-300 text-sm max-w-md">
+            Mohon tunggu sebentar. Setelah selesai, seluruh nomor soal dapat dibuka secara instan tanpa menunggu jaringan.
+          </p>
+        </div>
+      )}
+
+      {/* OVERLAY WAKTU HABIS */}
+      {timeOutMode && !showRescueModal && (
         <div className="fixed inset-0 z-60 bg-slate-900/95 flex flex-col justify-center items-center text-white backdrop-blur-md">
           <Clock size={80} className="text-red-500 mb-6 animate-bounce" />
           <h1 className="text-4xl md:text-5xl font-black mb-4 tracking-wider text-transparent bg-clip-text bg-linear-to-r from-red-400 to-rose-600">WAKTU HABIS!</h1>
-          <p className="text-xl md:text-2xl text-slate-300 mb-8 font-light">Ujian akan ditutup otomatis dalam</p>
+          <p className="text-xl md:text-2xl text-slate-300 mb-8 font-light">Mengirim seluruh jawaban dalam</p>
           <div className="text-8xl font-black text-red-500 mb-8">{timeoutCountdown}</div>
         </div>
       )}
 
-      {/* HEADER DINAMIS */}
+      {/* HEADER DINAMIS + INDIKATOR STATUS KONEKSI & SYNC */}
       <div className={`sticky top-0 z-40 w-full shadow-lg transition-colors duration-500 ${timerTheme.bg} ${timerTheme.text}`}>
-        <div className="flex justify-between items-center px-4 md:px-8 py-3">
+        <div className="flex flex-wrap justify-between items-center px-4 md:px-8 py-3 gap-2">
           <div className="flex items-center gap-3">
             <div className="bg-white/20 p-2 rounded-lg backdrop-blur-sm">
               <AlertTriangle size={20} />
             </div>
             <div>
-              <h1 className="font-bold text-lg leading-tight tracking-tight">{infoUjian.jenis_ujian} - {infoUjian.nama_mapel}</h1>
+              <h1 className="font-bold text-base md:text-lg leading-tight tracking-tight">{infoUjian.jenis_ujian} - {infoUjian.nama_mapel}</h1>
               <p className="text-[11px] opacity-90 uppercase tracking-widest font-bold">
                 {infoSiswa.nama} - {infoSiswa.identitas} {infoSiswa.kelas ? `/ ${infoSiswa.kelas}` : ''}
               </p>
             </div>
           </div>
-          
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2 font-mono text-2xl font-black bg-black/20 px-4 py-1.5 rounded-xl backdrop-blur-sm shadow-inner">
-              <Clock size={20} className={sisaWaktu < 300 ? "animate-spin" : ""} /> 
+
+          <div className="flex items-center gap-2 md:gap-3">
+            {/* PILL STATUS KONEKSI & PENYIMPANAN LOKAL */}
+            {!isOnline || syncStatus === 'offline' ? (
+              <div className="flex items-center gap-1.5 bg-rose-950/80 text-rose-100 border border-rose-400/40 px-3 py-1.5 rounded-xl text-xs font-bold shadow-sm">
+                <WifiOff size={15} className="text-rose-300 shrink-0" />
+                <span>Offline • Aman di HP ({pendingCount})</span>
+              </div>
+            ) : syncStatus === 'syncing' || syncStatus === 'pending' ? (
+              <div className="flex items-center gap-1.5 bg-amber-950/60 text-amber-100 border border-amber-300/40 px-3 py-1.5 rounded-xl text-xs font-bold">
+                <CloudUpload size={15} className="animate-bounce shrink-0" />
+                <span>Menyimpan ({pendingCount})...</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 bg-black/20 text-white/95 px-3 py-1.5 rounded-xl text-xs font-bold">
+                <CloudCheck size={15} className="text-emerald-300 shrink-0" />
+                <span className="hidden sm:inline">Tersinkron Live</span>
+              </div>
+            )}
+
+            <div className="flex items-center gap-2 font-mono text-xl md:text-2xl font-black bg-black/25 px-3.5 py-1.5 rounded-xl backdrop-blur-sm shadow-inner">
+              <Clock size={18} className={sisaWaktu < 300 ? "animate-spin" : ""} />
               {formatTime(sisaWaktu)}
             </div>
           </div>
@@ -672,214 +1276,195 @@ const CbtArena = () => {
         </div>
       </div>
 
+      {/* BANNER INFORMASI SAAT OFFLINE */}
+      {(!isOnline || syncStatus === 'offline') && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-2 text-center text-xs md:text-sm text-amber-900 font-medium flex items-center justify-center gap-2">
+          <WifiOff size={16} className="text-amber-600 shrink-0" />
+          <span>
+            Koneksi internet sedang terputus. <strong>Jangan panik!</strong> Seluruh soal sudah tersimpan di HP Anda. Silakan lanjutkan mengerjakan, jawaban akan terkirim otomatis saat sinyal kembali.
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-col lg:flex-row max-w-350 mx-auto w-full p-4 md:p-6 gap-6 flex-1 h-full">
         <div className="flex-1 flex flex-col gap-6">
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 flex-1 flex flex-col overflow-hidden">
-            
+
             <div className="bg-slate-50 border-b border-slate-200 p-4 md:px-6 md:py-4 flex justify-between items-center">
               <h2 className="text-xl md:text-2xl font-black text-slate-800">
                 Soal No. <span className="text-indigo-600">{nomorAktif}</span>
+                <span className="text-xs font-semibold text-slate-400 ml-2">/ {allQuestions.length}</span>
               </h2>
               <span className="px-3 py-1 bg-indigo-100 text-indigo-700 rounded-lg text-xs md:text-sm font-bold uppercase tracking-wider">
                 {qType === 'essay' ? 'Esai' : qType === 'menjodohkan' ? 'Menjodohkan' : qType === 'bs' ? 'Benar / Salah' : 'Pilihan Ganda'}
               </span>
             </div>
-            
+
             <div className="p-4 md:p-8 flex-1 overflow-y-auto w-full min-w-0">
-              {loading ? (
-                <div className="flex flex-col items-center justify-center h-full text-slate-400 space-y-4">
-                  <div className="w-10 h-10 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin"></div>
-                  <p className="font-medium animate-pulse">Menyiapkan soal...</p>
+              <div className="mb-8 text-slate-800 text-lg md:text-xl leading-relaxed w-full min-w-0 flex flex-col">
+                <div
+                  className="w-full min-w-0 overflow-hidden wrap-break-word **:whitespace-normal! **:wrap-break-word! **:[word-break:break-word]! [&_img]:max-w-full! [&_img]:h-auto! [&_table]:w-full! [&_table]:block! [&_table]:overflow-x-auto!"
+                  style={{ wordWrap: 'break-word', overflowWrap: 'anywhere', wordBreak: 'break-word', whiteSpace: 'normal' }}
+                  dangerouslySetInnerHTML={{ __html: fixHTMLContent(soalAktif?.teks_soal || '') }}
+                />
+
+                {soalAktif?.gambar_soal && (
+                  <img
+                    src={fixImageUrl(soalAktif.gambar_soal)}
+                    alt="Ilustrasi Soal"
+                    className="max-w-full h-auto rounded-xl border border-slate-200 my-4 shadow-sm"
+                  />
+                )}
+              </div>
+
+              {qType === 'essay' && (
+                <div className="mt-4">
+                  <textarea
+                    className="w-full min-h-50 p-4 border-2 border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 text-lg text-slate-700 transition-all resize-y"
+                    placeholder="Ketik jawaban esai Anda di sini..."
+                    value={jawabanText}
+                    onChange={(e) => setJawabanText(e.target.value)}
+                    onBlur={handleBlurTextBased}
+                  />
                 </div>
-              ) : (
-                <>
-                  <div className="mb-8 text-slate-800 text-lg md:text-xl leading-relaxed w-full min-w-0 flex flex-col">
-                    <div 
-                      className="w-full min-w-0 overflow-hidden wrap-break-word **:whitespace-normal! **:wrap-break-word! **:[word-break:break-word]! [&_img]:max-w-full! [&_img]:h-auto! [&_table]:w-full! [&_table]:block! [&_table]:overflow-x-auto!" 
-                      style={{ 
-                        wordWrap: 'break-word', 
-                        overflowWrap: 'anywhere',
-                        wordBreak: 'break-word',
-                        whiteSpace: 'normal' 
-                      }}
-                      dangerouslySetInnerHTML={{ __html: fixHTMLContent(soalAktif?.teks_soal || '') }} 
-                    />
-                    
-                    {/* 👇 SEBELUMNYA BELUM MENGGUNAKAN fixImageUrl */}
-                    {soalAktif?.gambar_soal && (
-                      <img 
-                        src={fixImageUrl(soalAktif.gambar_soal)} 
-                        alt="Ilustrasi Soal" 
-                        className="max-w-full h-auto rounded-xl border border-slate-200 my-4 shadow-sm" 
-                      />
-                    )}
+              )}
+
+              {qType === 'menjodohkan' && (
+                <div className="mt-4">
+                  <div className="bg-indigo-50 border border-indigo-200 p-4 rounded-xl mb-8 flex gap-3 text-indigo-800">
+                    <Info size={20} className="shrink-0 mt-0.5" />
+                    <p className="text-sm font-medium">Ini adalah soal tipe <strong>Menjodohkan</strong>. Silakan klik kotak sebelah kiri lalu klik pasangannya di kotak sebelah kanan.</p>
                   </div>
 
-                  {qType === 'essay' && (
-                    <div className="mt-4 animate-in fade-in duration-300">
-                      <textarea 
-                        className="w-full min-h-50 p-4 border-2 border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 text-lg text-slate-700 transition-all resize-y"
-                        placeholder="Ketik jawaban esai Anda di sini..."
-                        value={jawabanText}
-                        onChange={(e) => setJawabanText(e.target.value)}
-                        onBlur={handleBlurTextBased}
-                      />
-                    </div>
-                  )}
+                  <div className="relative w-full px-2" ref={containerMjRef}>
+                    <svg className="absolute top-0 left-0 w-full h-full pointer-events-none z-0">
+                      {linesMj.map((line, i) => (
+                        <line
+                          key={`line-${i}`}
+                          x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2}
+                          stroke={line.color} strokeWidth="3" strokeLinecap="round"
+                        />
+                      ))}
+                    </svg>
 
-                  {qType === 'menjodohkan' && (
-                      <div className="mt-4 animate-in fade-in duration-300">
-                        <div className="bg-indigo-50 border border-indigo-200 p-4 rounded-xl mb-8 flex gap-3 text-indigo-800">
-                          <Info size={20} className="shrink-0 mt-0.5" />
-                          <p className="text-sm font-medium">Ini adalah soal tipe <strong>Menjodohkan</strong>. Silakan klik kotak sebelah kiri lalu klik pasangannya di kotak sebelah kanan.</p>
-                        </div>
+                    <div className="flex flex-col md:flex-row justify-between gap-8 md:gap-32 relative z-10">
+                      <div className="flex-1 flex flex-col gap-4">
+                        {leftOptions.map((item) => {
+                          const matchIndex = mjMatches.findIndex(m => m.kiri.id === item.id);
+                          const isMatched = matchIndex !== -1;
+                          const isSelected = activeKiri?.id === item.id;
+                          const borderColor = isSelected ? '#4f46e5' : (isMatched ? matchColors[matchIndex % matchColors.length] : '#e2e8f0');
+                          const gambarOpsiKiri = item.gambar || item.gambar_opsi;
 
-                        <div className="relative w-full px-2" ref={containerMjRef}>
-                          <svg className="absolute top-0 left-0 w-full h-full pointer-events-none z-0">
-                              {linesMj.map((line, i) => (
-                                  <line 
-                                    key={`line-${i}`} 
-                                    x1={line.x1} y1={line.y1} x2={line.x2} y2={line.y2} 
-                                    stroke={line.color} strokeWidth="3" strokeLinecap="round" 
-                                  />
-                              ))}
-                          </svg>
-
-                          <div className="flex flex-col md:flex-row justify-between gap-8 md:gap-32 relative z-10">
-                            {/* KOLOM KIRI */}
-                            <div className="flex-1 flex flex-col gap-4">
-                              {leftOptions.map((item) => {
-                                const matchIndex = mjMatches.findIndex(m => m.kiri.id === item.id);
-                                const isMatched = matchIndex !== -1;
-                                const isSelected = activeKiri?.id === item.id;
-                                const borderColor = isSelected ? '#4f46e5' : (isMatched ? matchColors[matchIndex % matchColors.length] : '#e2e8f0');
-                                const gambarOpsiKiri = item.gambar || item.gambar_opsi;
-
-                                return (
-                                  <div 
-                                    key={`kiri-${item.id}`} 
-                                    onClick={() => handleKlikKiriMJ(item)}
-                                    className="flex justify-between items-center p-4 border-2 rounded-xl shadow-sm transition-all cursor-pointer bg-white hover:bg-slate-50 min-w-0 w-full"
-                                    style={{ borderColor: borderColor }}
-                                  >
-                                    <div className="flex flex-col gap-2 flex-1 min-w-0 pr-4">
-                                      {item.teks && (
-                                        <div className="text-slate-700 font-medium text-sm md:text-base break-words mj-content" dangerouslySetInnerHTML={{ __html: fixHTMLContent(item.teks) }} />
-                                      )}
-                                      {gambarOpsiKiri && (
-                                        <img 
-                                          src={fixImageUrl(gambarOpsiKiri)} 
-                                          alt="Opsi Kiri" 
-                                          className="max-w-full h-auto rounded-lg border border-slate-100 shadow-sm my-1"
-                                          style={{ maxHeight: '120px', objectFit: 'contain', alignSelf: 'flex-start' }}
-                                        />
-                                      )}
-                                    </div>
-                                    <div 
-                                      id={`node-kiri-${item.id}`} 
-                                      className="w-4 h-4 md:w-5 md:h-5 rounded-full shrink-0 z-20"
-                                      style={{ backgroundColor: borderColor }}
-                                    ></div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-
-                            {/* KOLOM KANAN */}
-                            <div className="flex-1 flex flex-col gap-4">
-                              {rightOptions.map((item) => {
-                                const matchIndex = mjMatches.findIndex(m => m.kanan.id === item.id);
-                                const isMatched = matchIndex !== -1;
-                                const borderColor = isMatched ? matchColors[matchIndex % matchColors.length] : '#e2e8f0';
-                                const gambarOpsiKanan = item.gambar || item.gambar_opsi;
-
-                                return (
-                                  <div 
-                                    key={`kanan-${item.id}`} 
-                                    onClick={() => handleKlikKananMJ(item)}
-                                    className="flex items-center p-4 border-2 rounded-xl shadow-sm transition-all cursor-pointer bg-white hover:bg-slate-50 min-w-0 w-full"
-                                    style={{ borderColor: borderColor }}
-                                  >
-                                    <div 
-                                      id={`node-kanan-${item.id}`} 
-                                      className="w-4 h-4 md:w-5 md:h-5 rounded-full shrink-0 mr-4 z-20"
-                                      style={{ backgroundColor: borderColor }}
-                                    ></div>
-
-                                    <div className="flex flex-col gap-2 flex-1 min-w-0">
-                                      {item.teks && (
-                                        <div className="text-slate-700 font-medium w-full text-sm md:text-base break-words mj-content" dangerouslySetInnerHTML={{ __html: fixHTMLContent(item.teks) }} />
-                                      )}
-                                      {gambarOpsiKanan && (
-                                        <img 
-                                          src={fixImageUrl(gambarOpsiKanan)} 
-                                          alt="Opsi Kanan" 
-                                          className="max-w-full h-auto rounded-lg border border-slate-100 shadow-sm my-1"
-                                          style={{ maxHeight: '120px', objectFit: 'contain', alignSelf: 'flex-start' }}
-                                        />
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-                        <textarea className="hidden" value={jawabanText} readOnly />
-                      </div>
-                  )}
-
-                  {(qType === 'pg' || qType === 'bs') && (
-                    <div className="flex flex-col gap-3 md:gap-4 animate-in fade-in duration-300">
-                      {pilihan.map((opsi, idx) => {
-                        const isSelected = String(jawabanTersimpan) === String(opsi.id);
-                        return (
-                          <label 
-                            key={opsi.id} 
-                            onClick={() => handlePilihJawabanPG(opsi.id)}
-                            className={`flex items-start p-4 md:p-5 border-2 rounded-xl cursor-pointer transition-all duration-200 ${
-                              isSelected 
-                                ? 'border-indigo-500 bg-indigo-50/50 shadow-sm shadow-indigo-100' 
-                                : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50'
-                            }`}
-                          >
-                            <div className={`mt-0.5 w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 mr-4 ${isSelected ? 'border-indigo-600' : 'border-slate-300'}`}>
-                              {isSelected && <div className="w-3 h-3 bg-indigo-600 rounded-full"></div>}
-                            </div>
-                            
-                            <div className="text-base md:text-lg text-slate-700 leading-snug flex w-full min-w-0">
-                              <span className="font-black mr-2 text-slate-900 shrink-0">{String.fromCharCode(65 + idx)}.</span> 
-                              
-                              <div className="w-full flex flex-col gap-2 min-w-0 overflow-hidden">
-                                {opsi.teks_opsi && (
-                                  <div 
-                                    className="w-full overflow-x-auto wrap-break-word whitespace-normal **:whitespace-normal! **:max-w-full! [&>p]:m-0 [&_img]:max-w-full! [&_img]:h-auto [&_img]:my-2 [&_img]:rounded-md" 
-                                    dangerouslySetInnerHTML={{ __html: fixHTMLContent(opsi.teks_opsi) }} 
+                          return (
+                            <div
+                              key={`kiri-${item.id}`}
+                              onClick={() => handleKlikKiriMJ(item)}
+                              className="flex justify-between items-center p-4 border-2 rounded-xl shadow-sm transition-all cursor-pointer bg-white hover:bg-slate-50 min-w-0 w-full"
+                              style={{ borderColor }}
+                            >
+                              <div className="flex flex-col gap-2 flex-1 min-w-0 pr-4">
+                                {item.teks && (
+                                  <div className="text-slate-700 font-medium text-sm md:text-base break-words mj-content" dangerouslySetInnerHTML={{ __html: fixHTMLContent(item.teks) }} />
+                                )}
+                                {gambarOpsiKiri && (
+                                  <img
+                                    src={fixImageUrl(gambarOpsiKiri)}
+                                    alt="Opsi Kiri"
+                                    className="max-w-full h-auto rounded-lg border border-slate-100 shadow-sm my-1"
+                                    style={{ maxHeight: '120px', objectFit: 'contain', alignSelf: 'flex-start' }}
                                   />
                                 )}
+                              </div>
+                              <div id={`node-kiri-${item.id}`} className="w-4 h-4 md:w-5 md:h-5 rounded-full shrink-0 z-20" style={{ backgroundColor: borderColor }}></div>
+                            </div>
+                          );
+                        })}
+                      </div>
 
-                                {/* 👇 SEBELUMNYA BELUM MENGGUNAKAN fixImageUrl */}
-                                {opsi.gambar_opsi && (
-                                  <img 
-                                    src={fixImageUrl(opsi.gambar_opsi)} 
-                                    alt={`Opsi ${String.fromCharCode(65 + idx)}`} 
-                                    className="max-w-full h-auto rounded-lg border border-slate-200 shadow-sm"
-                                    style={{ maxHeight: '200px', objectFit: 'contain' }}
+                      <div className="flex-1 flex flex-col gap-4">
+                        {rightOptions.map((item) => {
+                          const matchIndex = mjMatches.findIndex(m => m.kanan.id === item.id);
+                          const isMatched = matchIndex !== -1;
+                          const borderColor = isMatched ? matchColors[matchIndex % matchColors.length] : '#e2e8f0';
+                          const gambarOpsiKanan = item.gambar || item.gambar_opsi;
+
+                          return (
+                            <div
+                              key={`kanan-${item.id}`}
+                              onClick={() => handleKlikKananMJ(item)}
+                              className="flex items-center p-4 border-2 rounded-xl shadow-sm transition-all cursor-pointer bg-white hover:bg-slate-50 min-w-0 w-full"
+                              style={{ borderColor }}
+                            >
+                              <div id={`node-kanan-${item.id}`} className="w-4 h-4 md:w-5 md:h-5 rounded-full shrink-0 mr-4 z-20" style={{ backgroundColor: borderColor }}></div>
+                              <div className="flex flex-col gap-2 flex-1 min-w-0">
+                                {item.teks && (
+                                  <div className="text-slate-700 font-medium w-full text-sm md:text-base break-words mj-content" dangerouslySetInnerHTML={{ __html: fixHTMLContent(item.teks) }} />
+                                )}
+                                {gambarOpsiKanan && (
+                                  <img
+                                    src={fixImageUrl(gambarOpsiKanan)}
+                                    alt="Opsi Kanan"
+                                    className="max-w-full h-auto rounded-lg border border-slate-100 shadow-sm my-1"
+                                    style={{ maxHeight: '120px', objectFit: 'contain', alignSelf: 'flex-start' }}
                                   />
                                 )}
                               </div>
                             </div>
-                          </label>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
                     </div>
-                  )}
-                </>
+                  </div>
+                </div>
+              )}
+
+              {(qType === 'pg' || qType === 'bs') && (
+                <div className="flex flex-col gap-3 md:gap-4">
+                  {pilihan.map((opsi, idx) => {
+                    const isSelected = String(jawabanTersimpan) === String(opsi.id);
+                    return (
+                      <label
+                        key={opsi.id}
+                        onClick={() => handlePilihJawabanPG(opsi.id)}
+                        className={`flex items-start p-4 md:p-5 border-2 rounded-xl cursor-pointer transition-all duration-150 ${
+                          isSelected
+                            ? 'border-indigo-500 bg-indigo-50/50 shadow-sm shadow-indigo-100'
+                            : 'border-slate-200 hover:border-indigo-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        <div className={`mt-0.5 w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 mr-4 ${isSelected ? 'border-indigo-600' : 'border-slate-300'}`}>
+                          {isSelected && <div className="w-3 h-3 bg-indigo-600 rounded-full"></div>}
+                        </div>
+
+                        <div className="text-base md:text-lg text-slate-700 leading-snug flex w-full min-w-0">
+                          <span className="font-black mr-2 text-slate-900 shrink-0">{String.fromCharCode(65 + idx)}.</span>
+                          <div className="w-full flex flex-col gap-2 min-w-0 overflow-hidden">
+                            {opsi.teks_opsi && (
+                              <div
+                                className="w-full overflow-x-auto wrap-break-word whitespace-normal **:whitespace-normal! **:max-w-full! [&>p]:m-0 [&_img]:max-w-full! [&_img]:h-auto [&_img]:my-2 [&_img]:rounded-md"
+                                dangerouslySetInnerHTML={{ __html: fixHTMLContent(opsi.teks_opsi) }}
+                              />
+                            )}
+                            {opsi.gambar_opsi && (
+                              <img
+                                src={fixImageUrl(opsi.gambar_opsi)}
+                                alt={`Opsi ${String.fromCharCode(65 + idx)}`}
+                                className="max-w-full h-auto rounded-lg border border-slate-200 shadow-sm"
+                                style={{ maxHeight: '200px', objectFit: 'contain' }}
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
               )}
             </div>
 
             <div className="bg-slate-50 border-t border-slate-200 p-4 md:p-6 flex justify-between items-center">
-              <button 
+              <button
                 onClick={() => handleNavigasiSoal(Math.max(1, nomorAktif - 1))}
                 disabled={nomorAktif === 1}
                 className="px-4 py-2.5 md:px-6 md:py-3 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-xl font-bold flex items-center gap-2 shadow-sm disabled:opacity-50 transition-all"
@@ -888,18 +1473,18 @@ const CbtArena = () => {
               </button>
 
               <label className={`flex items-center gap-2 cursor-pointer px-4 py-2.5 md:px-6 md:py-3 rounded-xl border-2 transition-all ${raguRagu ? 'bg-amber-100 border-amber-400 text-amber-800' : 'bg-white border-slate-300 text-slate-600 hover:bg-slate-50'}`}>
-                <input 
-                  type="checkbox" 
-                  checked={raguRagu} 
-                  onChange={handleToggleRagu} 
-                  className="w-5 h-5 accent-amber-500 rounded cursor-pointer" 
+                <input
+                  type="checkbox"
+                  checked={raguRagu}
+                  onChange={handleToggleRagu}
+                  className="w-5 h-5 accent-amber-500 rounded cursor-pointer"
                 />
                 <span className="font-bold text-sm md:text-base">Ragu-ragu</span>
               </label>
 
-              <button 
-                onClick={() => handleNavigasiSoal(Math.min(navigasi.length, nomorAktif + 1))}
-                disabled={nomorAktif === navigasi.length || navigasi.length === 0}
+              <button
+                onClick={() => handleNavigasiSoal(Math.min(allQuestions.length, nomorAktif + 1))}
+                disabled={nomorAktif === allQuestions.length || allQuestions.length === 0}
                 className="px-4 py-2.5 md:px-6 md:py-3 bg-indigo-600 text-white hover:bg-indigo-700 rounded-xl font-bold flex items-center gap-2 shadow-sm shadow-indigo-200 disabled:opacity-50 transition-all"
               >
                 <span className="hidden sm:block">Soal Selanjutnya</span> <ChevronRight size={20} />
@@ -908,15 +1493,15 @@ const CbtArena = () => {
           </div>
         </div>
 
+        {/* SIDEBAR NAVIGASI SOAL (DIBACA LANGSUNG DARI MEMORI HP) */}
         <div className="w-full lg:w-80 flex flex-col gap-6 shrink-0">
           <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 md:p-6 h-fit sticky top-24">
-            
             <div className="flex items-center justify-between mb-6">
               <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
-                <Map className="w-5 h-5 text-indigo-500" /> Navigasi Soal
+                 Navigasi Soal
               </h3>
             </div>
-            
+
             <div className="flex flex-wrap gap-3 text-[10px] md:text-xs mb-6 font-bold text-slate-600 justify-center">
               <div className="flex items-center gap-1.5"><div className="w-3.5 h-3.5 bg-emerald-500 rounded border border-emerald-600 shadow-inner"></div> Dijawab</div>
               <div className="flex items-center gap-1.5"><div className="w-3.5 h-3.5 bg-amber-400 rounded border border-amber-500 shadow-inner"></div> Ragu</div>
@@ -924,35 +1509,52 @@ const CbtArena = () => {
             </div>
 
             <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-2 max-h-[40vh] overflow-y-auto p-1 scrollbar-thin scrollbar-thumb-slate-300">
-              {navigasi.map((nav) => {
-                let btnClass = 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'; 
-                if (nav.sudah_dijawab) btnClass = 'bg-emerald-500 text-white border-emerald-600 shadow-inner';
-                if (nav.ragu_ragu) btnClass = 'bg-amber-400 text-amber-900 border-amber-500 shadow-inner';
-                
-                const isActive = nav.nomor_urut === nomorAktif;
+              {allQuestions.map((qItem) => {
+                const ans = answersMap[qItem.soal.id];
+                const sudahDijawab = ans
+                  ? (ans.opsi_id !== null || (ans.jawaban_matching !== null && String(ans.jawaban_matching).trim() !== ''))
+                  : false;
+                const isRagu = ans ? (ans.is_doubt === 1 || ans.is_doubt === true) : false;
+
+                let btnClass = 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100';
+                if (sudahDijawab) btnClass = 'bg-emerald-500 text-white border-emerald-600 shadow-inner';
+                if (isRagu) btnClass = 'bg-amber-400 text-amber-900 border-amber-500 shadow-inner';
+
+                const isActive = qItem.nomor_urut === nomorAktif;
                 if (isActive) btnClass += ' ring-2 ring-offset-2 ring-indigo-600 scale-105 z-10';
 
                 return (
                   <button
-                    key={nav.nomor_urut}
-                    onClick={() => handleNavigasiSoal(nav.nomor_urut)}
-                    className={`w-full aspect-square flex items-center justify-center font-bold text-sm md:text-base rounded-lg border transition-all duration-200 ${btnClass}`}
+                    key={qItem.nomor_urut}
+                    onClick={() => handleNavigasiSoal(qItem.nomor_urut)}
+                    className={`w-full aspect-square flex items-center justify-center font-bold text-sm md:text-base rounded-lg border transition-all duration-150 ${btnClass}`}
                   >
-                    {nav.nomor_urut}
+                    {qItem.nomor_urut}
                   </button>
                 );
               })}
             </div>
 
+            {/* Tombol Manual Sinkronisasi Jika Masih Ada Antrean Tertunda */}
+            {pendingCount > 0 && (
+              <button
+                type="button"
+                onClick={() => flushSyncQueue()}
+                className="w-full mt-4 py-2.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+              >
+                <RefreshCw size={14} /> Sinkronkan {pendingCount} Jawaban Sekarang
+              </button>
+            )}
+
             {waktuBerjalan >= minWorkTime ? (
-              <button 
+              <button
                 onClick={() => setShowModalSelesai(true)}
-                className="w-full mt-8 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-black py-4 rounded-xl border-2 border-red-200 hover:border-red-600 flex items-center justify-center gap-2 transition-all shadow-sm group"
+                className="w-full mt-6 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-black py-4 rounded-xl border-2 border-red-200 hover:border-red-600 flex items-center justify-center gap-2 transition-all shadow-sm group"
               >
                 <LogOut size={20} className="group-hover:-translate-x-1 transition-transform" /> SELESAI UJIAN
               </button>
             ) : (
-              <div className="w-full mt-8 bg-slate-50 border border-slate-200 p-4 rounded-xl text-center">
+              <div className="w-full mt-6 bg-slate-50 border border-slate-200 p-4 rounded-xl text-center">
                 <p className="text-xs font-bold text-slate-500 uppercase tracking-widest mb-1">Selesai Ujian Terkunci</p>
                 <p className="text-sm font-medium text-slate-700">Terbuka dalam {formatTime(minWorkTime - waktuBerjalan)}</p>
               </div>
@@ -970,13 +1572,13 @@ const CbtArena = () => {
             </div>
             <h3 className="text-2xl font-black text-slate-800 text-center mb-2">Selesai Ujian?</h3>
             <p className="text-slate-600 text-center text-sm md:text-base mb-6">
-              Pastikan Anda telah memeriksa kembali semua jawaban. Ujian yang telah diselesaikan tidak dapat diulang.
+              Seluruh jawaban Anda sudah diamankan di perangkat dan akan langsung dikirim ke server saat menekan konfirmasi.
             </p>
-            
+
             <div className="mb-8">
               <label className="block text-sm font-bold text-slate-700 mb-2 uppercase tracking-wide">Token Keluar (Tanya Pengawas)</label>
-              <input 
-                type="text" 
+              <input
+                type="text"
                 value={tokenKeluar}
                 onChange={(e) => setTokenKeluar(e.target.value.toUpperCase())}
                 placeholder="Masukkan 6 Digit Token"
@@ -986,10 +1588,10 @@ const CbtArena = () => {
             </div>
 
             <div className="flex flex-col sm:flex-row gap-3">
-              <button 
+              <button
                 onClick={() => {
                   setShowModalSelesai(false);
-                  setTokenKeluar(''); 
+                  setTokenKeluar('');
                 }}
                 className="flex-1 py-3 bg-slate-100 text-slate-700 font-bold rounded-xl hover:bg-slate-200 transition-colors"
                 disabled={isSubmitting}
@@ -997,17 +1599,62 @@ const CbtArena = () => {
                 Batal Selesai
               </button>
 
-              <button 
-                onClick={() => submitUjianSelesai(false)} 
+              <button
+                onClick={() => submitUjianSelesai(false)}
                 disabled={!tokenKeluar || isSubmitting}
                 className="flex-1 py-3 bg-red-600 text-white font-bold rounded-xl hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-md shadow-red-200 transition-all flex justify-center items-center gap-2"
               >
-                {isSubmitting ? 'Memproses...' : 'Ya, Selesai!'}
+                {isSubmitting ? 'Mengirim Jawaban...' : 'Ya, Kirim & Selesai!'}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* MODAL PENYELAMAT KONEKSI (JIKA KUOTA HABIS / SINYAL HILANG SAAT SUBMIT) */}
+      {showRescueModal && (
+        <div className="fixed inset-0 z-70 bg-slate-950/90 flex justify-center items-center backdrop-blur-md p-4">
+          <div className="bg-white rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl border-2 border-amber-400 text-center space-y-5">
+            <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto animate-pulse">
+              <ShieldAlert size={36} />
+            </div>
+
+            <div className="space-y-2">
+              <h3 className="text-xl md:text-2xl font-black text-slate-800">
+                Koneksi Terputus Saat Mengirim!
+              </h3>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                <strong>Jangan tutup aplikasi!</strong> Seluruh jawaban Anda <strong>tersimpan 100% aman di memori HP</strong>. Gembok layar dibuka sementara — silakan tarik bilah atas untuk mengaktifkan Wi-Fi / Hotspot / Data Seluler, lalu tekan tombol di bawah ini.
+              </p>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs text-slate-600 flex items-center justify-center gap-2">
+              {navigator.onLine ? (
+                <>
+                  <Wifi size={16} className="text-emerald-600" />
+                  <span className="font-semibold text-emerald-700">Sinyal terdeteksi! Mencoba kirim otomatis dalam {rescueRetrySec} detik...</span>
+                </>
+              ) : (
+                <>
+                  <WifiOff size={16} className="text-rose-500" />
+                  <span>Menunggu koneksi internet HP aktif kembali...</span>
+                </>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => submitUjianSelesai(rescueForceFlag)}
+              disabled={isSubmitting}
+              className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl shadow-lg shadow-emerald-200 transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <RefreshCw size={20} className={isSubmitting ? 'animate-spin' : ''} />
+              {isSubmitting ? 'Sedang Mengirim ke Server...' : 'Kirim Jawaban ke Server Sekarang'}
+            </button>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 };
