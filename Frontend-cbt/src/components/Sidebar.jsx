@@ -1,4 +1,5 @@
-import { NavLink } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { NavLink, useLocation } from 'react-router-dom';
 import { useSettings } from '../context/SettingsContext';
 import {
   LayoutDashboard,
@@ -10,19 +11,25 @@ import {
   FileText,
   BarChart2,
   UserCheck,
-  PieChart
+  PieChart,
+  GraduationCap,
+  ChevronDown,
+  ChevronRight,
+  Edit3,
+  HeartHandshake,
+  Table,
+  Printer,
+  CheckSquare
 } from 'lucide-react';
 
 const Sidebar = ({ isOpen, onClose }) => {
   const { settings } = useSettings();
-
+  const location = useLocation();
   const backendBaseUrl = `${import.meta.env.VITE_API_URL}/uploads/logos/`;
 
   let userRole = localStorage.getItem('role');
-
   if (!userRole) {
     const userString = localStorage.getItem('user');
-
     if (userString) {
       try {
         const userData = JSON.parse(userString);
@@ -36,6 +43,17 @@ const Sidebar = ({ isOpen, onClose }) => {
   const finalRole = userRole
     ? String(userRole).replace(/['"]/g, '').toLowerCase()
     : 'tidak_diketahui';
+
+  // State buka/tutup dropdown E-Raport (otomatis terbuka jika URL diawali /raport)
+  const [isRaportOpen, setIsRaportOpen] = useState(
+    location.pathname.startsWith('/raport')
+  );
+
+  useEffect(() => {
+    if (location.pathname.startsWith('/raport')) {
+      setIsRaportOpen(true);
+    }
+  }, [location.pathname]);
 
   const menuItems = [
     {
@@ -93,6 +111,44 @@ const Sidebar = ({ isOpen, onClose }) => {
       adminOnly: false,
     },
     {
+      name: 'E-Raport',
+      icon: GraduationCap,
+      isParent: true,
+      adminOnly: false,
+      children: [
+        {
+          name: 'Input & Katrol Nilai',
+          icon: Edit3,
+          path: '/raport/input-nilai',
+          roles: ['admin', 'guru'],
+        },
+        {
+          name: 'Data Kewalian & Sikap',
+          icon: HeartHandshake,
+          path: '/raport/kewalian',
+          roles: ['admin', 'guru'],
+        },
+        {
+          name: 'Leger / DKN Kelas',
+          icon: Table,
+          path: '/raport/leger',
+          roles: ['admin', 'guru', 'kepala_sekolah'],
+        },
+        {
+          name: 'Cetak Raport',
+          icon: Printer,
+          path: '/raport/cetak',
+          roles: ['admin', 'guru', 'kepala_sekolah'],
+        },
+        {
+          name: 'Monitoring Progress',
+          icon: CheckSquare,
+          path: '/raport/monitoring',
+          roles: ['admin', 'kepala_sekolah'],
+        },
+      ],
+    },
+    {
       name: 'Pengaturan',
       icon: Settings,
       path: '/master/pengaturan',
@@ -100,17 +156,30 @@ const Sidebar = ({ isOpen, onClose }) => {
     },
   ];
 
-  const filteredMenuItems = menuItems.filter((item) => {
-    if (finalRole === 'siswa') {
-      return item.name === 'Dashboard';
-    }
+  const filteredMenuItems = menuItems
+    .filter((item) => {
+      if (finalRole === 'siswa') {
+        return item.name === 'Dashboard';
+      }
+      if (finalRole === 'admin') {
+        return true;
+      }
+      return !item.adminOnly;
+    })
+    .map((item) => {
+      if (item.isParent && Array.isArray(item.children)) {
+        return {
+          ...item,
+          children: item.children.filter((child) =>
+            child.roles ? child.roles.includes(finalRole) : true
+          ),
+        };
+      }
+      return item;
+    })
+    .filter((item) => !item.isParent || (item.children && item.children.length > 0));
 
-    if (finalRole === 'admin') {
-      return true;
-    }
-
-    return !item.adminOnly;
-  });
+  const isRaportSectionActive = location.pathname.startsWith('/raport');
 
   return (
     <aside
@@ -144,31 +213,10 @@ const Sidebar = ({ isOpen, onClose }) => {
           <img
             src={`${backendBaseUrl}${settings.logo_sekolah}`}
             alt="Logo Sekolah"
-            className="
-              h-10
-              w-10
-              flex-shrink-0
-              rounded-full
-              object-cover
-              bg-white
-              shadow-sm
-            "
+            className="h-10 w-10 flex-shrink-0 rounded-full object-cover bg-white shadow-sm"
           />
         ) : (
-          <div
-            className="
-              flex
-              h-10
-              w-10
-              flex-shrink-0
-              items-center
-              justify-center
-              rounded-full
-              bg-primary-container
-              font-bold
-              text-primary
-            "
-          >
+          <div className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-full bg-primary-container font-bold text-primary">
             {settings?.nama_sekolah
               ? settings.nama_sekolah.charAt(0).toUpperCase()
               : 'S'}
@@ -179,7 +227,6 @@ const Sidebar = ({ isOpen, onClose }) => {
           <h1 className="truncate text-lg font-bold tracking-tight text-primary">
             {settings?.nama_sekolah || 'Memuat...'}
           </h1>
-
           <p className="truncate text-sm text-on-surface-variant">
             CBT & E-Raport Portal
           </p>
@@ -194,6 +241,86 @@ const Sidebar = ({ isOpen, onClose }) => {
           {filteredMenuItems.map((item) => {
             const Icon = item.icon;
 
+            // RENDER MENU PARENT DENGAN SUBMENU (E-RAPORT)
+            if (item.isParent) {
+              return (
+                <li key={item.name} className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => setIsRaportOpen((prev) => !prev)}
+                    className={`
+                      w-full
+                      flex
+                      items-center
+                      justify-between
+                      rounded-lg
+                      px-4
+                      py-3
+                      font-medium
+                      transition-all
+                      duration-200
+                      ${
+                        isRaportSectionActive
+                          ? 'bg-primary-container/30 text-primary font-semibold'
+                          : 'text-on-surface-variant hover:bg-surface-container hover:text-primary'
+                      }
+                    `}
+                  >
+                    <div className="flex items-center gap-3">
+                      <Icon size={20} />
+                      <span>{item.name}</span>
+                    </div>
+                    {isRaportOpen ? (
+                      <ChevronDown size={16} className="text-slate-400" />
+                    ) : (
+                      <ChevronRight size={16} className="text-slate-400" />
+                    )}
+                  </button>
+
+                  {isRaportOpen && (
+                    <ul className="ml-6 border-l-2 border-slate-200 pl-2 space-y-1 py-1 animate-in fade-in duration-200">
+                      {item.children.map((child) => {
+                        const ChildIcon = child.icon;
+                        return (
+                          <li key={child.name} className="relative">
+                            {/* Garis penghubung horizontal tree */}
+                            <span className="absolute -left-2 top-1/2 w-2.5 border-t-2 border-slate-200" />
+                            <NavLink
+                              to={child.path}
+                              onClick={onClose}
+                              className={({ isActive }) =>
+                                `
+                                flex
+                                items-center
+                                gap-2.5
+                                rounded-lg
+                                px-3
+                                py-2
+                                text-[13px]
+                                font-medium
+                                transition-all
+                                duration-200
+                                ${
+                                  isActive
+                                    ? 'bg-primary-container/50 text-primary font-bold shadow-xs'
+                                    : 'text-on-surface-variant hover:bg-surface-container hover:text-primary'
+                                }
+                                `
+                              }
+                            >
+                              <ChildIcon size={15} className="shrink-0" />
+                              <span className="truncate">{child.name}</span>
+                            </NavLink>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </li>
+              );
+            }
+
+            // RENDER MENU TUNGGAL STANDAR
             return (
               <li key={item.name}>
                 <NavLink
@@ -211,7 +338,6 @@ const Sidebar = ({ isOpen, onClose }) => {
                     font-medium
                     transition-all
                     duration-200
-
                     ${
                       isActive
                         ? 'rounded-l-none border-l-4 border-primary bg-primary-container/40 text-primary'

@@ -1,13 +1,168 @@
 const db = require('../config/db');
 
 // ==========================================
-// 🖨️ GET DATA CETAK RAPORT (PSTS, PSAS, PSAT, PSAJ)
+// HELPER: NORMALISASI KATEGORI UJIAN (PSTS, PSAS, PSAT, PSAJ)
+// ==========================================
+const normalizeBaseExamType = (raw) => {
+    const val = String(raw || '').trim().toUpperCase();
+    if (val.includes('PSTS') || val.includes('PTS')) return 'PSTS';
+    if (val.includes('PSAT') || val.includes('PAT')) return 'PSAT';
+    if (val.includes('PSAJ') || val.includes('US')) return 'PSAJ';
+    if (val.includes('PSAS') || val.includes('PAS')) return 'PSAS';
+    return 'PSAS';
+};
+
+const isDeskripsiValid = (val) => {
+    if (val === null || val === undefined) return false;
+    const trimmed = String(val).trim();
+    return trimmed !== '' && trimmed !== '-';
+};
+
+// ==========================================
+// HELPER: PASTIKAN KOLOM URUTAN & ALIAS MAPEL TERSEDIA
+// ==========================================
+let subjectColsChecked = false;
+const ensureSubjectRaportColumns = async () => {
+    if (subjectColsChecked) return;
+    try {
+        const [cols] = await db.query(`
+            SELECT COLUMN_NAME 
+            FROM INFORMATION_SCHEMA.COLUMNS 
+            WHERE TABLE_SCHEMA = DATABASE() 
+              AND TABLE_NAME = 'subjects' 
+              AND COLUMN_NAME IN ('urutan_raport', 'nama_alias')
+        `);
+        const existing = new Set(cols.map(c => c.COLUMN_NAME));
+        if (!existing.has('urutan_raport')) {
+            await db.query('ALTER TABLE subjects ADD COLUMN urutan_raport INT DEFAULT 999');
+        }
+        if (!existing.has('nama_alias')) {
+            await db.query('ALTER TABLE subjects ADD COLUMN nama_alias VARCHAR(150) NULL');
+        }
+        subjectColsChecked = true;
+    } catch (err) {
+        console.error('Warning ensureSubjectRaportColumns:', err.message);
+    }
+};
+
+const resolveAcademicYearId = async (academic_year_id) => {
+    if (academic_year_id) return academic_year_id;
+    const [rows] = await db.query('SELECT id FROM academic_years WHERE is_active = 1 LIMIT 1');
+    return rows.length > 0 ? rows[0].id : null;
+};
+
+const parseKelasPeserta = (raw) => {
+    if (!raw) return [];
+    if (Array.isArray(raw)) return raw.map(String);
+    try {
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch {
+        return [];
+    }
+};
+
+const formatNamaMapelRaport = (row) => {
+    if (row.nama_alias && String(row.nama_alias).trim() !== '') {
+        return String(row.nama_alias).trim();
+    }
+    return String(row.nama_mapel || '').replace(/\s+Kelas\s+[789]$/i, '').trim();
+};
+
+const getTerbilangTingkat = (tingkat) => {
+    const map = { '7': '7 (Tujuh)', '8': '8 (Delapan)', '9': '9 (Sembilan)', '10': '10 (Sepuluh)' };
+    return map[String(tingkat)] || String(tingkat);
+};
+
+// Ambil daftar mapel yang diujikan pada kelas & periode aktif, terurut sesuai urutan_raport
+const getClassRaportSubjects = async (class_id, academic_year_id, rawTipeUjian) => {
+    await ensureSubjectRaportColumns();
+    const baseTipe = normalizeBaseExamType(rawTipeUjian);
+
+    const [examRows] = await db.query(`
+        SELECT 
+            e.id AS exam_id,
+            e.subject_id,
+            e.kelas_peserta,
+            sub.nama_mapel,
+            sub.nama_alias,
+            COALESCE(sub.urutan_raport, 999) AS urutan_raport
+        FROM exams e
+        JOIN subjects sub ON e.subject_id = sub.id
+        JOIN exam_types et ON e.exam_type_id = et.id
+        WHERE e.academic_year_id = ?
+          AND (
+            UPPER(et.kode_ujian) = ?
+            OR UPPER(et.nama_ujian) LIKE CONCAT('%', ?, '%')
+            OR UPPER(et.nama_ujian) = UPPER(?)
+          )
+    `, [academic_year_id, baseTipe, baseTipe, String(rawTipeUjian || '')]);
+
+    const targetClassIdStr = String(class_id);
+    const subjectMap = new Map();
+    const classExamIds = [];
+
+    examRows.forEach(ex => {
+        const kelasIds = parseKelasPeserta(ex.kelas_peserta);
+        if (kelasIds.includes(targetClassIdStr)) {
+            classExamIds.push(ex.exam_id);
+            if (!subjectMap.has(String(ex.subject_id))) {
+                subjectMap.set(String(ex.subject_id), {
+                    subject_id: ex.subject_id,
+                    nama_mapel: ex.nama_mapel,
+                    nama_alias: ex.nama_alias,
+                    nama_tampil: formatNamaMapelRaport(ex),
+                    urutan_raport: Number(ex.urutan_raport) || 999
+                });
+            }
+        }
+    });
+
+    // Sertakan mapel yang sudah punya nilai tersimpan di student_grades kelas ini (jika ada)
+    const [gradeSubs] = await db.query(`
+        SELECT DISTINCT 
+            sub.id AS subject_id,
+            sub.nama_mapel,
+            sub.nama_alias,
+            COALESCE(sub.urutan_raport, 999) AS urutan_raport
+        FROM student_grades g
+        JOIN subjects sub ON g.subject_id = sub.id
+        WHERE g.class_id = ?
+          AND g.academic_year_id = ?
+          AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
+    `, [class_id, academic_year_id, baseTipe, baseTipe]);
+
+    gradeSubs.forEach(gs => {
+        if (!subjectMap.has(String(gs.subject_id))) {
+            subjectMap.set(String(gs.subject_id), {
+                subject_id: gs.subject_id,
+                nama_mapel: gs.nama_mapel,
+                nama_alias: gs.nama_alias,
+                nama_tampil: formatNamaMapelRaport(gs),
+                urutan_raport: Number(gs.urutan_raport) || 999
+            });
+        }
+    });
+
+    const subjects = Array.from(subjectMap.values()).sort((a, b) => {
+        if (a.urutan_raport !== b.urutan_raport) return a.urutan_raport - b.urutan_raport;
+        return a.subject_id - b.subject_id;
+    });
+
+    return { subjects, classExamIds };
+};
+
+// ==========================================
+// 1. GET DATA CETAK RAPORT (PSTS, PSAS, PSAT, PSAJ)
 // ==========================================
 const getCetakRaport = async (req, res) => {
-    // Tambahan parameter: tanggal_pembagian (diisi dari frontend)
-    const { siswa_id, class_id, academic_year_id, tipe_ujian, tanggal_pembagian } = req.query;
+    const { siswa_id, class_id, tanggal_pembagian } = req.query;
+    const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
+    const baseTipe = normalizeBaseExamType(rawTipeUjian);
 
     try {
+        const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
+
         // 1. Ambil Data Header (Siswa, Kelas, Tahun Ajaran)
         const [studentData] = await db.query(`
             SELECT 
@@ -25,14 +180,18 @@ const getCetakRaport = async (req, res) => {
         }
 
         const student = studentData[0];
-        const fase = "D"; // Asumsi SMP = Fase D
+        const fase = 'D';
 
-        // 2. Ambil Setting KKM 
+        // 2. Ambil Setting KKM & Identitas Sekolah Global
         const [kkmData] = await db.query(
             'SELECT kkm_value FROM kkm_settings WHERE grade_level = ? AND academic_year_id = ?',
             [student.grade_level, academic_year_id]
         );
-        const kkm = kkmData.length > 0 ? kkmData[0].kkm_value : 70;
+        const kkm = kkmData.length > 0 ? kkmData[0].kkm_value : 66;
+
+        const [globalRows] = await db.query('SELECT setting_key, setting_value FROM settings');
+        const globalMap = {};
+        globalRows.forEach(r => { globalMap[r.setting_key] = r.setting_value; });
 
         // 3. Ambil Data Wali Kelas
         const [homeroomTeacher] = await db.query(`
@@ -41,257 +200,356 @@ const getCetakRaport = async (req, res) => {
             JOIN users_staff t ON ht.teacher_id = t.id
             WHERE ht.class_id = ? AND ht.academic_year_id = ?
         `, [class_id, academic_year_id]);
-        
-        const waliKelas = homeroomTeacher.length > 0 ? homeroomTeacher[0] : { nama_wali: "Belum diset", nip: "-" };
+        const waliKelas = homeroomTeacher.length > 0 ? homeroomTeacher[0] : { nama_wali: 'Belum diset', nip: '-' };
 
-        // 4. Ambil Data Kepala Sekolah 
+        // 4. Ambil Data Kepala Sekolah
         const [kepsekData] = await db.query(`
             SELECT nama_lengkap AS nama_kepsek, nuptk AS nip_kepsek 
             FROM users_staff 
             WHERE role = 'kepala_sekolah'
             LIMIT 1
         `);
-        const kepsek = kepsekData.length > 0 ? kepsekData[0] : { nama_kepsek: "Belum diset", nip_kepsek: "-" };
+        const kepsek = kepsekData.length > 0
+            ? kepsekData[0]
+            : {
+                nama_kepsek: globalMap.kepala_sekolah_nama || 'Kasanudin, S.Pd',
+                nip_kepsek: globalMap.kepala_sekolah_nip || '-'
+            };
 
-        // 5. Ambil Nilai Raport 
+        // 5. Ambil Daftar Mapel Ujian Kelas & Nilai Siswa
+        const { subjects, classExamIds } = await getClassRaportSubjects(class_id, academic_year_id, rawTipeUjian);
+
         const [grades] = await db.query(`
             SELECT 
-                sub.nama_mapel, 
-                g.nilai_raport, 
-                g.nilai_keterampilan,
-                g.deskripsi_pengetahuan,
-                g.deskripsi_keterampilan
-            FROM student_grades g
-            JOIN subjects sub ON g.subject_id = sub.id
-            WHERE g.siswa_id = ? AND g.academic_year_id = ?
-        `, [siswa_id, academic_year_id]);
+                subject_id,
+                nilai_ujian,
+                nilai_raport, 
+                nilai_keterampilan,
+                deskripsi_pengetahuan,
+                deskripsi_keterampilan
+            FROM student_grades
+            WHERE siswa_id = ? 
+              AND academic_year_id = ?
+              AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
+        `, [siswa_id, academic_year_id, baseTipe, baseTipe]);
+
+        const gradeMap = {};
+        grades.forEach(g => { gradeMap[String(g.subject_id)] = g; });
+
+        // Fallback skor asli CBT dari student_exams jika nilai_ujian di student_grades kosong
+        const liveCbtMap = {};
+        if (classExamIds.length > 0) {
+            const [cbtRows] = await db.query(`
+                SELECT e.subject_id, ROUND(AVG(se.nilai_akhir), 2) AS nilai_cbt
+                FROM student_exams se
+                JOIN exams e ON se.exam_id = e.id
+                WHERE se.exam_id IN (?)
+                  AND se.siswa_id = ?
+                  AND se.status = 'Selesai'
+                  AND se.nilai_akhir IS NOT NULL
+                GROUP BY e.subject_id
+            `, [classExamIds, siswa_id]);
+            cbtRows.forEach(r => { liveCbtMap[String(r.subject_id)] = Number(r.nilai_cbt); });
+        }
 
         let totalNilai = 0;
-        const nilaiProcessed = grades.map((g, index) => {
+        let countMapelTerisi = 0;
+
+        const nilaiProcessed = subjects.map((sub, index) => {
+            const g = gradeMap[String(sub.subject_id)];
+            const nilaiRaport = g && g.nilai_raport !== null ? Number(g.nilai_raport) : 0;
+            const nilaiUjian = liveCbtMap[String(sub.subject_id)] !== undefined
+                ? liveCbtMap[String(sub.subject_id)]
+                : (g && g.nilai_ujian !== null ? Number(g.nilai_ujian) : null);
+
+            if (g && g.nilai_raport !== null) {
+                totalNilai += nilaiRaport;
+                countMapelTerisi++;
+            }
+
             const mapelData = {
                 no: index + 1,
-                mapel: g.nama_mapel,
-                nilai: g.nilai_raport || 0,
-                nilai_keterampilan: g.nilai_keterampilan || 0 
+                subject_id: sub.subject_id,
+                mapel: sub.nama_tampil,
+                nilai_ujian: nilaiUjian,
+                nilai: nilaiRaport,
+                nilai_keterampilan: g?.nilai_keterampilan || 0
             };
-            
-            totalNilai += mapelData.nilai;
 
-            if (tipe_ujian === 'PSTS') {
-                mapelData.keterangan = mapelData.nilai >= kkm ? 'Tuntas' : 'Tidak Tuntas';
+            if (baseTipe === 'PSTS') {
+                mapelData.keterangan = nilaiRaport >= kkm ? 'Tuntas' : 'Tidak Tuntas';
             } else {
-                mapelData.capaian_kompetensi = g.deskripsi_pengetahuan || '-';
-                mapelData.deskripsi_keterampilan = g.deskripsi_keterampilan || '-'; 
+                mapelData.capaian_kompetensi = g?.deskripsi_pengetahuan || '-';
+                mapelData.deskripsi_keterampilan = g?.deskripsi_keterampilan || '-';
             }
             return mapelData;
         });
-        
-        const rataRata = grades.length > 0 ? (totalNilai / grades.length).toFixed(2) : 0;
 
-        // ✨ [BARU] 5b. Ambil Ranking Sekelas
+        const rataRata = countMapelTerisi > 0
+            ? (totalNilai / countMapelTerisi).toFixed(2).replace('.', ',')
+            : '0,00';
+
+        // 5b. Hitung Ranking Sekelas
         const [semuaNilaiKelas] = await db.query(`
-            SELECT siswa_id, AVG(nilai_raport) as rata_rata 
+            SELECT siswa_id, SUM(nilai_raport) as total_nilai 
             FROM student_grades 
-            WHERE class_id = ? AND academic_year_id = ? 
+            WHERE class_id = ?
+              AND academic_year_id = ?
+              AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
             GROUP BY siswa_id 
-            ORDER BY rata_rata DESC
-        `, [class_id, academic_year_id]);
+            ORDER BY total_nilai DESC
+        `, [class_id, academic_year_id, baseTipe, baseTipe]);
 
-        // Cari urutan siswa ini di dalam array yang sudah diurutkan berdasarkan nilai terbesar
         const rankIndex = semuaNilaiKelas.findIndex(row => Number(row.siswa_id) === Number(siswa_id));
         const rankingSiswa = rankIndex !== -1 ? rankIndex + 1 : '-';
 
-        // ✨ [UPDATE] 6. Ambil Absensi & Catatan Wali & Keputusan (Naik/Lulus)
+        // 6. Ambil Absensi, Catatan Wali & Keputusan
         const [homeroom] = await db.query(
             'SELECT sakit, izin, alpa, catatan_wali_kelas, status_keputusan, deskripsi_keputusan FROM homeroom_records WHERE siswa_id = ? AND academic_year_id = ?',
             [siswa_id, academic_year_id]
         );
-        const absensi = homeroom.length > 0 ? homeroom[0] : { sakit: 0, izin: 0, alpa: 0, catatan_wali_kelas: '', status_keputusan: null, deskripsi_keputusan: null };
+        const absensi = homeroom.length > 0
+            ? homeroom[0]
+            : { sakit: 0, izin: 0, alpa: 0, catatan_wali_kelas: '', status_keputusan: null, deskripsi_keputusan: null };
 
-        // 7. Ambil Ekstrakurikuler
-        const [ekskul] = await db.query(`
-            SELECT e.nama_ekskul, se.predikat, se.keterangan
+        // 7. Ambil Master Ekstrakurikuler + Nilai Siswa
+        const [masterEkskul] = await db.query('SELECT id, nama_ekskul FROM extracurriculars ORDER BY id ASC');
+        const [studentEkskul] = await db.query(`
+            SELECT se.extracurricular_id, se.predikat, se.keterangan
             FROM student_extracurriculars se
             JOIN homeroom_records h ON se.homeroom_record_id = h.id
-            JOIN extracurriculars e ON se.extracurricular_id = e.id
             WHERE h.siswa_id = ? AND h.academic_year_id = ?
         `, [siswa_id, academic_year_id]);
 
-        // ✨ [BARU] 7b. Ambil Prestasi Siswa
+        const ekskulMap = {};
+        studentEkskul.forEach(se => { ekskulMap[se.extracurricular_id] = se; });
+
+        const ekskulFinal = masterEkskul.map((m, idx) => ({
+            no: idx + 1,
+            nama_ekskul: m.nama_ekskul,
+            predikat: ekskulMap[m.id]?.predikat || (baseTipe === 'PSTS' ? '0' : '-'),
+            keterangan: ekskulMap[m.id]?.keterangan || ''
+        }));
+
+        // 7b. Ambil Prestasi Siswa
         const [prestasi] = await db.query(`
             SELECT jenis_prestasi, keterangan
             FROM student_achievements
             WHERE siswa_id = ? AND academic_year_id = ?
+            ORDER BY id ASC
         `, [siswa_id, academic_year_id]);
 
-        // 8. Generate Header Teks Tipe Ujian
-        let teks_tipe_ujian = '';
-        if (tipe_ujian === 'PSTS') teks_tipe_ujian = 'PENILAIAN SUMATIF TENGAH SEMESTER (PSTS)';
-        else if (tipe_ujian === 'PSAS') teks_tipe_ujian = 'PENILAIAN SUMATIF AKHIR SEMESTER (PSAS)';
-        else if (tipe_ujian === 'PSAT') teks_tipe_ujian = 'PENILAIAN SUMATIF AKHIR TAHUN (PSAT)';
-        else if (tipe_ujian === 'PSAJ') teks_tipe_ujian = 'PENILAIAN SUMATIF AKHIR JENJANG (PSAJ)';
+        // 8. Header Teks Tipe Ujian & Semester
+        const upperRaw = rawTipeUjian.toUpperCase();
+        const isGanjil = upperRaw.includes('GENAP')
+            ? false
+            : upperRaw.includes('GANJIL')
+                ? true
+                : (String(student.semester) === '1' || String(student.semester).toLowerCase() === 'ganjil');
 
-        // ✨ [UPDATE] 9. LOGIKA BLOK KEPUTUSAN 
-        let blok_keputusan = null; 
-        if (tipe_ujian === 'PSAT' && (student.grade_level === '7' || student.grade_level === '8')) {
-            const kelasSelanjutnya = parseInt(student.grade_level) + 1;
+        const semesterLabel = baseTipe === 'PSTS'
+            ? (isGanjil ? '1 (Satu) / Ganjil' : '2 (Dua) / Genap')
+            : (isGanjil ? '1 (Satu)' : '2 (Dua)');
+        const semesterShort = isGanjil ? 'GANJIL' : 'GENAP';
+
+        const teks_tipe_ujian = baseTipe === 'PSTS'
+            ? `PENILAIAN SUMATIF TENGAH SEMESTER (PSTS) ${semesterShort}`
+            : 'LAPORAN HASIL BELAJAR';
+
+        // 9. Logika Blok Keputusan (Hanya tampil pada PSAT & PSAJ; PSAS & PSTS hidden)
+        let blok_keputusan = null;
+        if (baseTipe === 'PSAT') {
+            const tingkatSekarang = parseInt(student.grade_level, 10) || 7;
+            const kelasSelanjutnya = tingkatSekarang + 1;
             blok_keputusan = {
                 tampil: true,
                 tipe: 'kenaikan_kelas',
                 pesan: 'Berdasarkan pencapaian kompetensi pada semester ke-1 dan ke-2, Siswa ditetapkan *)',
-                status_db: absensi.status_keputusan,       // Ambil dari DB ('Naik' / 'Tidak Naik')
-                deskripsi_db: absensi.deskripsi_keputusan, // Ambil dari DB ('Naik ke kelas 8')
-                opsi_1: `Naik ke kelas ${kelasSelanjutnya}`,
-                opsi_2: `Tidak Naik Tinggal Di Kelas ${student.grade_level}`,
+                status_db: absensi.status_keputusan || 'Naik',
+                deskripsi_db: absensi.deskripsi_keputusan,
+                opsi_1: `Naik ke kelas   ${getTerbilangTingkat(kelasSelanjutnya)}`,
+                opsi_2: `Tidak Naik Tinggal Di Kelas ${tingkatSekarang}`,
                 footnote: '*) Coret yang tidak perlu.'
             };
-        } else if (tipe_ujian === 'PSAJ' && student.grade_level === '9') {
+        } else if (baseTipe === 'PSAJ') {
+            const taFormat = student.tahun_ajaran ? student.tahun_ajaran.replace('/', '-') : '';
             blok_keputusan = {
                 tampil: true,
                 tipe: 'kelulusan',
-                pesan: `Berdasarkan kriteria kelulusan pada kurikulum sekolah tahun pelajaran ${student.tahun_ajaran} siswa ditetapkan *)`,
-                status_db: absensi.status_keputusan,
+                pesan: `Berdasarkan kriteria kelulusan pada kurikulum sekolah tahun pelajaran Tahun Ajaran ${taFormat} siswa ditetapkan *)`,
+                status_db: absensi.status_keputusan || 'Tuntas',
                 deskripsi_db: absensi.deskripsi_keputusan,
                 opsi_1: 'Tuntas',
                 opsi_2: 'Tidak Tuntas',
-                footnote: '*) Coret yang tidak perlu.'
+                footnote: '*)Coret yang tidak perlu.'
             };
         }
 
-        // 10. Generate String dinamis
+        // 10. Footer & Titimangsa
         const nisn_text = student.nisn ? student.nisn : '-';
-        const string_nis_nisn = `${student.nis} / ${nisn_text}`;
-        const string_tipe_ujian_footer = tipe_ujian === 'PSTS' ? 'PSTS' : (tipe_ujian + ' ' + student.tahun_ajaran.split('/')[0]); 
-        
-        // Footnote 
-        const footnote = `${student.nis} | ${student.nama_siswa} | ${student.nama_kelas} | ${string_tipe_ujian_footer} | ${student.semester === '1' ? '1 (Satu)' : '2 (Dua)'}`;
+        const string_nis_nisn = `${student.nis}/${nisn_text}`;
+        const tahunAwal = student.tahun_ajaran ? student.tahun_ajaran.split('/')[0] : new Date().getFullYear();
 
-        // Titimangsa Pembagian Raport
+        const footnote = baseTipe === 'PSTS'
+            ? `${student.nis} | ${student.nama_siswa.toUpperCase()} | ${student.nama_kelas} | PSTS ${semesterShort} ${tahunAwal}`
+            : `${student.nis} | ${student.nama_siswa.toUpperCase()} | ${student.nama_kelas} | ${baseTipe} ${tahunAwal} | ${isGanjil ? '1 (Satu)' : '2 (Dua)'}`;
+
         let tgl_cetak_final = '';
+        let tanggal_pembagian_iso = '';
+
+        const [dbDate] = await db.query(`
+            SELECT tanggal_pembagian 
+            FROM report_distribution_dates 
+            WHERE academic_year_id = ? 
+              AND (
+                UPPER(tipe_ujian) = UPPER(?)
+                OR UPPER(tipe_ujian) = ?
+                OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%')
+              )
+            ORDER BY id DESC
+            LIMIT 1
+        `, [academic_year_id, rawTipeUjian, baseTipe, baseTipe]);
+
+        if (dbDate.length > 0 && dbDate[0].tanggal_pembagian) {
+            const dObj = new Date(dbDate[0].tanggal_pembagian);
+            tanggal_pembagian_iso = dObj.toISOString().split('T')[0];
+        }
 
         if (tanggal_pembagian) {
             tgl_cetak_final = tanggal_pembagian;
+        } else if (dbDate.length > 0 && dbDate[0].tanggal_pembagian) {
+            const dateObj = new Date(dbDate[0].tanggal_pembagian);
+            tgl_cetak_final = dateObj.toLocaleDateString('id-ID', {
+                day: 'numeric',
+                month: 'long',
+                year: 'numeric'
+            });
         } else {
-            const [dbDate] = await db.query(`
-                SELECT tanggal_pembagian 
-                FROM report_distribution_dates 
-                WHERE academic_year_id = ? AND semester = ? AND tipe_ujian = ?
-            `, [academic_year_id, student.semester, tipe_ujian]);
-
-            if (dbDate.length > 0) {
-                const dateObj = new Date(dbDate[0].tanggal_pembagian);
-                tgl_cetak_final = dateObj.toLocaleDateString('id-ID', { 
-                    day: 'numeric', 
-                    month: 'long', 
-                    year: 'numeric' 
-                });
-            } else {
-                tgl_cetak_final = new Date().toLocaleDateString('id-ID', { 
-                    day: 'numeric', 
-                    month: 'long', 
-                    year: 'numeric' 
-                });
-            }
+            tgl_cetak_final = '';
         }
 
-        const titimangsa_teks = `Lebakbiru, ${tgl_cetak_final}`;
-
-        // ✨ [UPDATE] 11. Racik JSON Final
         const responseData = {
+            tipe_ujian: baseTipe,
+            nama_ujian_lengkap: rawTipeUjian,
+            tanggal_pembagian_iso,
             header: {
-                nama_siswa: student.nama_siswa,
+                nama_siswa: student.nama_siswa.toUpperCase(),
+                nis: student.nis,
                 nis_nisn: string_nis_nisn,
-                nama_sekolah: "SMP YAPI AL-HUSAENI",
-                alamat: "KP. LEBAKBIRU",
+                nama_sekolah: globalMap.nama_sekolah || 'SMP YAPI AL-HUSAENI',
+                alamat: globalMap.alamat_sekolah || 'KP. LEBAKBIRU',
+                logo_sekolah: globalMap.logo_sekolah || '',
                 kelas: student.nama_kelas,
-                fase: fase,
-                semester: student.semester === '1' ? '1 (Satu)' : '2 (Dua) / Genap',
+                fase,
+                semester: semesterLabel,
                 tahun_ajaran: student.tahun_ajaran,
                 tipe_ujian: teks_tipe_ujian
             },
             body: {
-                kkm: kkm,
+                kkm,
                 nilai_mapel: nilaiProcessed,
-                rata_rata: Number(rataRata),
-                ranking: rankingSiswa, // <-- Tambahan Ranking
+                rata_rata: rataRata,
+                ranking: rankingSiswa,
+                total_siswa_kelas: semuaNilaiKelas.length,
                 absensi: {
                     sakit: absensi.sakit,
                     izin: absensi.izin,
                     alpa: absensi.alpa
                 },
-                ekskul: ekskul.map((e, i) => ({ no: i + 1, ...e })),
-                prestasi: prestasi.map((p, i) => ({ no: i + 1, ...p })), // <-- Tambahan Prestasi
+                ekskul: ekskulFinal,
+                prestasi: prestasi.map((p, i) => ({ no: i + 1, ...p })),
                 catatan_wali: absensi.catatan_wali_kelas,
-                blok_keputusan: blok_keputusan 
+                blok_keputusan
             },
             tanda_tangan: {
-                titimangsa: titimangsa_teks,
-                orang_tua: "", 
+                titimangsa: tgl_cetak_final ? `Lebakbiru, ${tgl_cetak_final}` : 'Lebakbiru, ....................................',
+                orang_tua: '',
                 kepala_sekolah: kepsek.nama_kepsek,
                 nip_kepala_sekolah: kepsek.nip_kepsek,
                 wali_kelas: waliKelas.nama_wali,
                 nip_wali_kelas: waliKelas.nip
             },
             footer: {
-                footnote: footnote
+                footnote,
+                kode_kanan: `C-${student.nis}`
             }
         };
 
         res.json({ success: true, data: responseData });
-
     } catch (error) {
         console.error('Error Cetak Raport:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
 
-
 // ==========================================
-// 📊 GET CEK KELENGKAPAN NILAI KELAS
+// 2. CEK KELENGKAPAN NILAI KELAS (HANYA MAPEL UJIAN KELAS)
 // ==========================================
 const cekKelengkapanNilai = async (req, res) => {
-    const { class_id, academic_year_id } = req.query;
+    const { class_id } = req.query;
+    const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
+    const baseTipe = normalizeBaseExamType(rawTipeUjian);
+    const requiresDeskripsi = baseTipe !== 'PSTS';
 
     try {
-        // 1. Ambil total mapel wajib (asumsi ambil dari tabel subjects)
-        const [totalMapelData] = await db.query('SELECT COUNT(id) AS total FROM subjects');
-        const totalMapel = totalMapelData[0].total || 0;
+        const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
+        const { subjects } = await getClassRaportSubjects(class_id, academic_year_id, rawTipeUjian);
+        const subjectIds = subjects.map(s => s.subject_id);
+        const totalMapel = subjectIds.length;
 
-        // 2. Ambil data siswa dan hitung berapa nilai yang sudah diinput untuk mereka
         const [rekapSiswa] = await db.query(`
             SELECT 
                 s.id AS siswa_id, 
-                s.nama AS nama_siswa,
-                COUNT(g.subject_id) AS mapel_terisi
+                s.nis,
+                s.nama AS nama_siswa
             FROM users_siswa s
-            LEFT JOIN student_grades g ON s.id = g.siswa_id AND g.academic_year_id = ?
-            WHERE s.class_id = ?
-            GROUP BY s.id
+            WHERE s.class_id = ? AND s.status = 'Aktif'
             ORDER BY s.nama ASC
-        `, [academic_year_id, class_id]);
+        `, [class_id]);
 
-        // 3. Racik data balikan
+        const countByStudent = {};
+        if (totalMapel > 0 && rekapSiswa.length > 0) {
+            const descCondition = requiresDeskripsi
+                ? `AND deskripsi_pengetahuan IS NOT NULL AND TRIM(deskripsi_pengetahuan) != '' AND TRIM(deskripsi_pengetahuan) != '-'`
+                : '';
+
+            const [gradeRows] = await db.query(`
+                SELECT siswa_id, COUNT(DISTINCT subject_id) AS mapel_terisi
+                FROM student_grades
+                WHERE class_id = ?
+                  AND academic_year_id = ?
+                  AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
+                  AND subject_id IN (?)
+                  AND nilai_raport IS NOT NULL
+                  ${descCondition}
+                GROUP BY siswa_id
+            `, [class_id, academic_year_id, baseTipe, baseTipe, subjectIds]);
+
+            gradeRows.forEach(r => { countByStudent[r.siswa_id] = Number(r.mapel_terisi); });
+        }
+
         const hasilRekap = rekapSiswa.map(siswa => {
-            const persentase = totalMapel === 0 ? 0 : Math.round((siswa.mapel_terisi / totalMapel) * 100);
+            const terisi = countByStudent[siswa.siswa_id] || 0;
+            const persentase = totalMapel === 0 ? 0 : Math.round((terisi / totalMapel) * 100);
             return {
                 siswa_id: siswa.siswa_id,
+                nis: siswa.nis,
                 nama_siswa: siswa.nama_siswa,
-                mapel_terisi: siswa.mapel_terisi,
+                mapel_terisi: terisi,
                 total_mapel: totalMapel,
-                status: siswa.mapel_terisi >= totalMapel ? 'Lengkap' : 'Belum Lengkap',
+                status: totalMapel > 0 && terisi >= totalMapel ? 'Lengkap' : 'Belum Lengkap',
                 persentase_selesai: persentase
             };
         });
 
-        // 4. Cek apakah sekelas sudah beres semua?
-        const sekelasSelesai = hasilRekap.every(s => s.status === 'Lengkap');
+        const sekelasSelesai = hasilRekap.length > 0 && totalMapel > 0 && hasilRekap.every(s => s.status === 'Lengkap');
 
         res.json({
             success: true,
+            requires_deskripsi: requiresDeskripsi,
             sekelas_siap_cetak: sekelasSelesai,
             data: hasilRekap
         });
-
     } catch (error) {
         console.error('Error Cek Kelengkapan:', error);
         res.status(500).json({ success: false, message: error.message });
@@ -299,26 +557,20 @@ const cekKelengkapanNilai = async (req, res) => {
 };
 
 // ==========================================
-// 🖨️ GET CETAK RAPORT SEKELAS (BATCH)
+// 3. GET CETAK RAPORT SEKELAS (BATCH)
 // ==========================================
 const getCetakRaportSekelas = async (req, res) => {
-    const { class_id, academic_year_id, tipe_ujian, tanggal_pembagian } = req.query;
+    const { class_id, academic_year_id, tipe_ujian = 'PSAS', tanggal_pembagian } = req.query;
 
     try {
-        // 1. Ambil daftar ID siswa di kelas tersebut
         const [siswaDiKelas] = await db.query(
-            'SELECT id FROM users_siswa WHERE class_id = ? ORDER BY nama ASC', 
+            "SELECT id, nis, nama FROM users_siswa WHERE class_id = ? AND status = 'Aktif' ORDER BY nama ASC",
             [class_id]
         );
 
         if (siswaDiKelas.length === 0) {
             return res.status(404).json({ success: false, message: 'Tidak ada siswa di kelas ini' });
         }
-
-        // 2. Trik Jitu: Kita ambil URL aslinya dan panggil ulang API single cetak
-        // Menggunakan axios atau fetch internal itu beresiko lemot jika siswanya 40 orang.
-        // Solusi terbaik untuk frontend adalah: Frontend mendapatkan array ID siswa ini, 
-        // lalu frontend yang melooping cetak PDF-nya. Ini mencegah server Backend Mas Brow jebol/timeout.
 
         const daftarIdSiswa = siswaDiKelas.map(s => s.id);
 
@@ -327,16 +579,453 @@ const getCetakRaportSekelas = async (req, res) => {
             message: 'Berhasil mengambil daftar siswa untuk cetak sekelas',
             total_siswa: daftarIdSiswa.length,
             data_id_siswa: daftarIdSiswa,
-            // Kasih instruksi ke frontend URL mana yang harus di loop
+            daftar_siswa: siswaDiKelas,
             contoh_url_looping: `/api/raport/cetak?siswa_id={id_dari_array}&class_id=${class_id}&academic_year_id=${academic_year_id}&tipe_ujian=${tipe_ujian}&tanggal_pembagian=${tanggal_pembagian || ''}`
         });
-
     } catch (error) {
         console.error('Error Cetak Sekelas:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
 
+// ==========================================
+// 4. MONITORING PROGRES RAPORT (NILAI + DESKRIPSI UNTUK NON-PSTS)
+// ==========================================
+const getMonitoringProgres = async (req, res) => {
+    const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
+    const baseTipe = normalizeBaseExamType(rawTipeUjian);
+    const requiresDeskripsi = baseTipe !== 'PSTS';
+
+    try {
+        const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
+
+        const [classes] = await db.query(`
+            SELECT c.id, c.nama_kelas, c.tingkat,
+                   (SELECT COUNT(*) FROM users_siswa s WHERE s.class_id = c.id AND s.status = 'Aktif') AS total_siswa,
+                   u.nama_lengkap AS nama_wali
+            FROM classes c
+            LEFT JOIN homeroom_teachers ht ON ht.class_id = c.id AND ht.academic_year_id = ?
+            LEFT JOIN users_staff u ON ht.teacher_id = u.id
+            WHERE LOWER(TRIM(c.nama_kelas)) NOT LIKE '%alumni%'
+              AND LOWER(TRIM(COALESCE(c.tingkat, ''))) NOT LIKE '%alumni%'
+            ORDER BY c.nama_kelas ASC
+        `, [academic_year_id]);
+
+        // Ambil baris nilai terisi + cek validitas deskripsi capaian kompetensi
+        const [gradeRows] = await db.query(`
+            SELECT g.class_id, g.subject_id, g.siswa_id, g.nilai_raport, g.deskripsi_pengetahuan
+            FROM student_grades g
+            JOIN users_siswa s ON g.siswa_id = s.id AND s.status = 'Aktif' AND s.class_id = g.class_id
+            WHERE g.academic_year_id = ?
+              AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
+              AND g.nilai_raport IS NOT NULL
+        `, [academic_year_id, baseTipe, baseTipe]);
+
+        // Set per class_id_subject_id untuk menghitung siswa yang lengkap (nilai + deskripsi jika non-PSTS)
+        const completeStudentsMap = {};
+        const nilaiOnlyStudentsMap = {};
+        const descStudentsMap = {};
+
+        gradeRows.forEach(g => {
+            const key = `${g.class_id}_${g.subject_id}`;
+            const stId = String(g.siswa_id);
+            const hasDesc = isDeskripsiValid(g.deskripsi_pengetahuan);
+
+            if (!nilaiOnlyStudentsMap[key]) nilaiOnlyStudentsMap[key] = new Set();
+            if (!descStudentsMap[key]) descStudentsMap[key] = new Set();
+            if (!completeStudentsMap[key]) completeStudentsMap[key] = new Set();
+
+            nilaiOnlyStudentsMap[key].add(stId);
+            if (hasDesc) {
+                descStudentsMap[key].add(stId);
+            }
+            if (!requiresDeskripsi || hasDesc) {
+                completeStudentsMap[key].add(stId);
+            }
+        });
+
+        const [homeroomCounts] = await db.query(`
+            SELECT h.class_id, COUNT(DISTINCT h.siswa_id) AS jumlah_terisi
+            FROM homeroom_records h
+            JOIN users_siswa s ON h.siswa_id = s.id AND s.status = 'Aktif' AND s.class_id = h.class_id
+            WHERE h.academic_year_id = ?
+            GROUP BY h.class_id
+        `, [academic_year_id]);
+
+        const homeroomCountMap = {};
+        homeroomCounts.forEach(hc => {
+            homeroomCountMap[hc.class_id] = Number(hc.jumlah_terisi);
+        });
+
+        let totalSlotMapel = 0;
+        let totalSlotMapelSelesai = 0;
+        const mapelBelumLengkap = [];
+
+        const rekapPerKelas = [];
+        for (const cls of classes) {
+            const totalSiswa = Number(cls.total_siswa) || 0;
+            if (totalSiswa === 0) continue; // Abaikan kelas tanpa siswa aktif
+
+            const { subjects: classSubjects } = await getClassRaportSubjects(cls.id, academic_year_id, rawTipeUjian);
+            // Hanya tampilkan kelas yang benar-benar melaksanakan ujian / punya mapel raport pada periode ini
+            if (classSubjects.length === 0) continue;
+
+            let mapelSelesaiDiKelas = 0;
+
+            classSubjects.forEach(sub => {
+                totalSlotMapel++;
+                const key = `${cls.id}_${sub.subject_id}`;
+                const lengkapCount = completeStudentsMap[key]?.size || 0;
+                const nilaiCount = nilaiOnlyStudentsMap[key]?.size || 0;
+                const descCount = descStudentsMap[key]?.size || 0;
+
+                if (lengkapCount >= totalSiswa) {
+                    mapelSelesaiDiKelas++;
+                    totalSlotMapelSelesai++;
+                } else {
+                    let alasanBelum = 'Nilai Belum Lengkap';
+                    if (requiresDeskripsi && nilaiCount >= totalSiswa && descCount < totalSiswa) {
+                        alasanBelum = 'Deskripsi Belum Lengkap';
+                    } else if (requiresDeskripsi && nilaiCount < totalSiswa && descCount < totalSiswa) {
+                        alasanBelum = 'Nilai & Deskripsi Belum Lengkap';
+                    }
+
+                    mapelBelumLengkap.push({
+                        class_id: cls.id,
+                        nama_kelas: cls.nama_kelas,
+                        subject_id: sub.subject_id,
+                        nama_mapel: sub.nama_tampil,
+                        terisi: lengkapCount,
+                        nilai_terisi: nilaiCount,
+                        deskripsi_terisi: descCount,
+                        total_siswa: totalSiswa,
+                        alasan_belum: alasanBelum
+                    });
+                }
+            });
+
+            const waliTerisi = homeroomCountMap[cls.id] || 0;
+            const persenMapel = Math.round((mapelSelesaiDiKelas / classSubjects.length) * 100);
+            const persenWali = Math.min(100, Math.round((waliTerisi / totalSiswa) * 100));
+
+            rekapPerKelas.push({
+                class_id: cls.id,
+                nama_kelas: cls.nama_kelas,
+                tingkat: cls.tingkat,
+                nama_wali: cls.nama_wali || 'Belum diset',
+                total_siswa: totalSiswa,
+                mapel_selesai: mapelSelesaiDiKelas,
+                total_mapel: classSubjects.length,
+                persen_mapel: persenMapel,
+                wali_terisi: waliTerisi,
+                persen_wali: persenWali
+            });
+        }
+
+        const overallPersenNilai = totalSlotMapel > 0 ? Math.round((totalSlotMapelSelesai / totalSlotMapel) * 100) : 0;
+
+        res.json({
+            success: true,
+            tipe_ujian: baseTipe,
+            nama_ujian_lengkap: rawTipeUjian,
+            requires_deskripsi: requiresDeskripsi,
+            summary: {
+                overall_persen_nilai: overallPersenNilai,
+                total_slot_selesai: totalSlotMapelSelesai,
+                total_slot_mapel: totalSlotMapel,
+                jumlah_mapel_belum: mapelBelumLengkap.length
+            },
+            rekap_kelas: rekapPerKelas,
+            mapel_belum_lengkap: mapelBelumLengkap
+        });
+    } catch (error) {
+        console.error('Error Monitoring Progres:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ==========================================
+// 4B. DETAIL MONITORING PER KELAS (POPUP DASHBOARD & MONITORING)
+// ==========================================
+const getMonitoringDetailKelas = async (req, res) => {
+    const { class_id } = req.params;
+    const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
+    const baseTipe = normalizeBaseExamType(rawTipeUjian);
+    const requiresDeskripsi = baseTipe !== 'PSTS';
+
+    try {
+        const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
+
+        // 1. Info Kelas & Wali Kelas
+        const [clsRows] = await db.query(`
+            SELECT c.id, c.nama_kelas, c.tingkat, u.nama_lengkap AS nama_wali
+            FROM classes c
+            LEFT JOIN homeroom_teachers ht ON ht.class_id = c.id AND ht.academic_year_id = ?
+            LEFT JOIN users_staff u ON ht.teacher_id = u.id
+            WHERE c.id = ?
+        `, [academic_year_id, class_id]);
+
+        if (clsRows.length === 0) {
+            return res.status(404).json({ success: false, message: 'Kelas tidak ditemukan.' });
+        }
+        const classInfo = clsRows[0];
+
+        // 2. Daftar Siswa Aktif di Kelas
+        const [students] = await db.query(`
+            SELECT id, nis, nama
+            FROM users_siswa
+            WHERE class_id = ? AND status = 'Aktif'
+            ORDER BY nama ASC
+        `, [class_id]);
+        const totalSiswa = students.length;
+        const activeStudentIds = new Set(students.map(s => String(s.id)));
+
+        // 3. Daftar Mapel Ujian Kelas & Guru Pengampu
+        const { subjects, classExamIds } = await getClassRaportSubjects(class_id, academic_year_id, rawTipeUjian);
+        const teacherBySubject = {};
+
+        if (classExamIds.length > 0) {
+            const [examTeachers] = await db.query(`
+                SELECT 
+                    e.subject_id,
+                    ext.class_id AS assigned_class_id,
+                    st_ext.nama_lengkap AS guru_ext,
+                    st_main.nama_lengkap AS guru_main
+                FROM exams e
+                LEFT JOIN exam_teachers ext ON ext.exam_id = e.id AND (ext.class_id = ? OR ext.class_id IS NULL)
+                LEFT JOIN users_staff st_ext ON ext.teacher_id = st_ext.id
+                LEFT JOIN users_staff st_main ON e.guru_id = st_main.id
+                WHERE e.id IN (?)
+            `, [class_id, classExamIds]);
+
+            examTeachers.forEach(row => {
+                const key = String(row.subject_id);
+                if (!teacherBySubject[key]) teacherBySubject[key] = { specific: new Set(), general: new Set() };
+                if (row.guru_ext) {
+                    if (String(row.assigned_class_id) === String(class_id)) {
+                        teacherBySubject[key].specific.add(row.guru_ext);
+                    } else {
+                        teacherBySubject[key].general.add(row.guru_ext);
+                    }
+                } else if (row.guru_main) {
+                    teacherBySubject[key].general.add(row.guru_main);
+                }
+            });
+        }
+
+        // 4. Data Nilai & Deskripsi Terisi per Mapel & per Siswa
+        const [gradeRows] = await db.query(`
+            SELECT siswa_id, subject_id, nilai_raport, deskripsi_pengetahuan
+            FROM student_grades
+            WHERE class_id = ?
+              AND academic_year_id = ?
+              AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
+              AND nilai_raport IS NOT NULL
+        `, [class_id, academic_year_id, baseTipe, baseTipe]);
+
+        const nilaiSetBySubject = {};
+        const descSetBySubject = {};
+        const completeSetBySubject = {};
+
+        const nilaiMapelByStudent = {};
+        const descMapelByStudent = {};
+        const completeMapelByStudent = {};
+
+        gradeRows.forEach(g => {
+            const uKey = String(g.siswa_id);
+            if (!activeStudentIds.has(uKey)) return;
+
+            const sKey = String(g.subject_id);
+            const hasDesc = isDeskripsiValid(g.deskripsi_pengetahuan);
+            const isItemComplete = !requiresDeskripsi || hasDesc;
+
+            if (!nilaiSetBySubject[sKey]) nilaiSetBySubject[sKey] = new Set();
+            if (!descSetBySubject[sKey]) descSetBySubject[sKey] = new Set();
+            if (!completeSetBySubject[sKey]) completeSetBySubject[sKey] = new Set();
+
+            if (!nilaiMapelByStudent[uKey]) nilaiMapelByStudent[uKey] = new Set();
+            if (!descMapelByStudent[uKey]) descMapelByStudent[uKey] = new Set();
+            if (!completeMapelByStudent[uKey]) completeMapelByStudent[uKey] = new Set();
+
+            nilaiSetBySubject[sKey].add(uKey);
+            nilaiMapelByStudent[uKey].add(sKey);
+
+            if (hasDesc) {
+                descSetBySubject[sKey].add(uKey);
+                descMapelByStudent[uKey].add(sKey);
+            }
+
+            if (isItemComplete) {
+                completeSetBySubject[sKey].add(uKey);
+                completeMapelByStudent[uKey].add(sKey);
+            }
+        });
+
+        const detailMapel = subjects.map((sub, idx) => {
+            const sKey = String(sub.subject_id);
+            const nilaiTerisi = nilaiSetBySubject[sKey]?.size || 0;
+            const descTerisi = descSetBySubject[sKey]?.size || 0;
+            const lengkapTerisi = completeSetBySubject[sKey]?.size || 0;
+
+            const tEntry = teacherBySubject[sKey];
+            let guruNama = '-';
+            if (tEntry) {
+                const chosen = tEntry.specific.size > 0 ? Array.from(tEntry.specific) : Array.from(tEntry.general);
+                if (chosen.length > 0) guruNama = chosen.join(', ');
+            }
+
+            const isMapelLengkap = totalSiswa > 0 && lengkapTerisi >= totalSiswa;
+            let statusLabel = 'Lengkap';
+            if (!isMapelLengkap) {
+                if (requiresDeskripsi && nilaiTerisi >= totalSiswa && descTerisi < totalSiswa) {
+                    statusLabel = 'Deskripsi Belum Lengkap';
+                } else {
+                    statusLabel = 'Belum Lengkap';
+                }
+            }
+
+            return {
+                no: idx + 1,
+                subject_id: sub.subject_id,
+                nama_mapel: sub.nama_tampil,
+                guru_pengampu: guruNama,
+                terisi: lengkapTerisi,
+                nilai_terisi: nilaiTerisi,
+                deskripsi_terisi: descTerisi,
+                requires_deskripsi: requiresDeskripsi,
+                total_siswa: totalSiswa,
+                persentase: totalSiswa > 0 ? Math.min(100, Math.round((lengkapTerisi / totalSiswa) * 100)) : 0,
+                status: isMapelLengkap ? 'Lengkap' : 'Belum Lengkap',
+                status_detail: statusLabel
+            };
+        });
+
+        // 5. Data Kewalian per Siswa (Absensi, Catatan Wali, Ekskul)
+        const [hrRows] = await db.query(`
+            SELECT 
+                h.id, h.siswa_id, h.sakit, h.izin, h.alpa, h.catatan_wali_kelas,
+                (SELECT COUNT(*) FROM student_extracurriculars se WHERE se.homeroom_record_id = h.id AND se.predikat IS NOT NULL AND se.predikat != '') AS jumlah_ekskul
+            FROM homeroom_records h
+            WHERE h.class_id = ? AND h.academic_year_id = ?
+        `, [class_id, academic_year_id]);
+
+        const hrByStudent = {};
+        hrRows.forEach(hr => { hrByStudent[String(hr.siswa_id)] = hr; });
+
+        let siswaKewalianLengkap = 0;
+        let siswaCatatanTerisi = 0;
+        let siswaEkskulTerisi = 0;
+
+        const detailSiswa = students.map((st, idx) => {
+            const uKey = String(st.id);
+            const hr = hrByStudent[uKey];
+            const mapelLengkapCount = completeMapelByStudent[uKey]?.size || 0;
+            const mapelNilaiCount = nilaiMapelByStudent[uKey]?.size || 0;
+            const mapelDescCount = descMapelByStudent[uKey]?.size || 0;
+
+            const adaRecordWali = Boolean(hr);
+            const adaCatatan = Boolean(hr && hr.catatan_wali_kelas && String(hr.catatan_wali_kelas).trim() !== '');
+            const adaEkskul = Boolean(hr && Number(hr.jumlah_ekskul) > 0);
+
+            if (adaRecordWali) siswaKewalianLengkap++;
+            if (adaCatatan) siswaCatatanTerisi++;
+            if (adaEkskul) siswaEkskulTerisi++;
+
+            return {
+                no: idx + 1,
+                siswa_id: st.id,
+                nis: st.nis,
+                nama_siswa: st.nama,
+                mapel_terisi: mapelLengkapCount,
+                mapel_nilai_terisi: mapelNilaiCount,
+                mapel_deskripsi_terisi: mapelDescCount,
+                total_mapel: subjects.length,
+                nilai_lengkap: subjects.length > 0 && mapelLengkapCount >= subjects.length,
+                absensi_terisi: adaRecordWali,
+                catatan_terisi: adaCatatan,
+                ekskul_terisi: adaEkskul,
+                sakit: hr?.sakit ?? 0,
+                izin: hr?.izin ?? 0,
+                alpa: hr?.alpa ?? 0
+            };
+        });
+
+        res.json({
+            success: true,
+            tipe_ujian: baseTipe,
+            requires_deskripsi: requiresDeskripsi,
+            kelas: {
+                class_id: classInfo.id,
+                nama_kelas: classInfo.nama_kelas,
+                tingkat: classInfo.tingkat,
+                nama_wali: classInfo.nama_wali || 'Belum diset',
+                total_siswa: totalSiswa
+            },
+            ringkasan_kewalian: {
+                absensi_terisi: siswaKewalianLengkap,
+                catatan_terisi: siswaCatatanTerisi,
+                ekskul_terisi: siswaEkskulTerisi,
+                total_siswa: totalSiswa
+            },
+            detail_mapel: detailMapel,
+            detail_siswa: detailSiswa
+        });
+    } catch (error) {
+        console.error('Error getMonitoringDetailKelas:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// ==========================================
+// 5. GET & SAVE PENGATURAN URUTAN & ALIAS MAPEL RAPORT
+// ==========================================
+const getMapelRaportSettings = async (req, res) => {
+    try {
+        await ensureSubjectRaportColumns();
+        const [rows] = await db.query(`
+            SELECT 
+                id,
+                nama_mapel,
+                nama_alias,
+                COALESCE(urutan_raport, 999) AS urutan_raport
+            FROM subjects
+            ORDER BY COALESCE(urutan_raport, 999) ASC, id ASC
+        `);
+        res.json({ success: true, data: rows });
+    } catch (error) {
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+const saveMapelRaportSettings = async (req, res) => {
+    const { items } = req.body;
+    if (!Array.isArray(items)) {
+        return res.status(400).json({ success: false, message: 'Format data tidak valid.' });
+    }
+
+    try {
+        await ensureSubjectRaportColumns();
+        for (const item of items) {
+            const urutan = item.urutan_raport !== '' && item.urutan_raport !== null ? Number(item.urutan_raport) : 999;
+            const alias = item.nama_alias && String(item.nama_alias).trim() !== '' ? String(item.nama_alias).trim() : null;
+            await db.query(
+                'UPDATE subjects SET urutan_raport = ?, nama_alias = ? WHERE id = ?',
+                [urutan, alias, item.id]
+            );
+        }
+        res.json({ success: true, message: 'Urutan dan nama alias mapel raport berhasil disimpan!' });
+    } catch (error) {
+        console.error('Error saveMapelRaportSettings:', error);
+        res.status(500).json({ success: false, message: error.message });
+    }
+};
+
 module.exports = {
-    getCetakRaport, cekKelengkapanNilai, getCetakRaportSekelas
+    getCetakRaport,
+    cekKelengkapanNilai,
+    getCetakRaportSekelas,
+    getMonitoringProgres,
+    getMonitoringDetailKelas,
+    getMapelRaportSettings,
+    saveMapelRaportSettings
 };

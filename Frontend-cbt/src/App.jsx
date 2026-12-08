@@ -28,6 +28,14 @@ import FullActivityLog from './pages/exams/FullActivityLog';
 import KehadiranUjian from './pages/hasil/KehadiranUjian';
 import AnalisisSoal from './pages/hasil/AnalisisSoal';
 
+
+// Import halaman modul E-Raport
+import InputNilaiRaport from './pages/raport/InputNilaiRaport';
+import DataKewalian from './pages/raport/DataKewalian';
+import LegerNilai from './pages/raport/LegerNilai';
+import CetakRaport from './pages/raport/CetakRaport';
+import MonitoringRaport from './pages/raport/MonitoringRaport';
+
 const backendUrl = import.meta.env.VITE_API_URL || 'http://localhost:5000'; 
 const socket = io(backendUrl); 
 
@@ -150,6 +158,13 @@ function App() {
                 <Route path="exams/:examId/questions" element={<BankSoalList />} /> 
                 <Route path="exams/:examId/questions/create" element={<CreateQuestion />} />
                 <Route path="exams/:examId/questions/:questionId/edit" element={<EditQuestion />} />
+
+                <Route path="/raport/input-nilai" element={<InputNilaiRaport />} />
+                <Route path="/raport/kewalian" element={<DataKewalian />} />
+                <Route path="/raport/leger" element={<LegerNilai />} />
+                <Route path="/raport/cetak" element={<CetakRaport />} />
+                <Route path="/raport/monitoring" element={<MonitoringRaport />} />
+
                 <Route path="master/pengaturan" element={<Pengaturan />} />
               </Route>
 

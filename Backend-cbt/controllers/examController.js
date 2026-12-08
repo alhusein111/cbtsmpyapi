@@ -1,12 +1,23 @@
 const db = require('../config/db');
-const xlsx = require('xlsx'); // Wajib untuk fitur Export Excel
+const xlsx = require('xlsx');
 
-// [READ] Mengambil daftar ujian sesuai Role
+// Helper: Parse JSON aman
+const safeParseJSON = (val, fallback = []) => {
+    if (!val) return fallback;
+    if (typeof val !== 'string') return val;
+    try {
+        return JSON.parse(val);
+    } catch {
+        return fallback;
+    }
+};
+
+// [READ] Mengambil daftar ujian sesuai Role (Mendukung Multi-Guru)
 const getExams = async (req, res) => {
     try {
         const userRole = req.user?.role || 'admin';
-        const userId = req.user?.id || 0;     
-        const { academic_year_id } = req.query; // Tangkap ID Tahun Ajaran dari Frontend
+        const userId = req.user?.id || 0;
+        const { academic_year_id } = req.query;
 
         let query = `
             SELECT 
@@ -22,48 +33,75 @@ const getExams = async (req, res) => {
                  FROM classes 
                  WHERE JSON_CONTAINS(e.kelas_peserta, CAST(classes.id AS CHAR))) AS nama_kelas,
                 e.kelas_peserta,
-                u.nama_lengkap AS nama_guru,
+                COALESCE(
+                    (SELECT GROUP_CONCAT(DISTINCT st.nama_lengkap SEPARATOR ', ')
+                     FROM exam_teachers ext
+                     JOIN users_staff st ON ext.teacher_id = st.id
+                     WHERE ext.exam_id = e.id),
+                    u.nama_lengkap
+                ) AS nama_guru,
                 e.tanggal_ujian, e.waktu_mulai, e.waktu_selesai, e.durasi, e.min_work_time, e.is_active,
-                
-                -- 👇 PERBAIKAN: Hitung jumlah soal murni berdasarkan exam_id (ID Ujian), bukan subject_id
                 (SELECT COUNT(*) FROM questions WHERE questions.exam_id = e.id) AS jumlah_soal
-
             FROM exams e
             JOIN academic_years ay ON e.academic_year_id = ay.id
             JOIN exam_types et ON e.exam_type_id = et.id
             JOIN subjects s ON e.subject_id = s.id
             LEFT JOIN users_staff u ON e.guru_id = u.id
         `;
-        
+
         let params = [];
         let whereClauses = [];
 
-        // Filter berdasarkan Role
+        // Filter guru utama ATAU guru pengampu tambahan di exam_teachers
         if (userRole === 'guru') {
-            whereClauses.push(`e.guru_id = ?`);
-            params.push(userId);
+            whereClauses.push(`(e.guru_id = ? OR EXISTS (SELECT 1 FROM exam_teachers ext WHERE ext.exam_id = e.id AND ext.teacher_id = ?))`);
+            params.push(userId, userId);
         }
 
-        // Filter berdasarkan Tahun Ajaran Aktif
         if (academic_year_id) {
             whereClauses.push(`e.academic_year_id = ?`);
             params.push(academic_year_id);
         }
 
-        // Gabungkan WHERE clause jika ada filter
         if (whereClauses.length > 0) {
             query += ` WHERE ` + whereClauses.join(' AND ');
         }
 
-        // Urutkan supaya jadwal terbaru ada di atas
         query += ` ORDER BY e.tanggal_ujian DESC, e.waktu_mulai ASC`;
 
         const [data] = await db.query(query, params);
 
-        const formattedData = data.map(exam => ({
-            ...exam,
-            kelas_peserta: typeof exam.kelas_peserta === 'string' ? JSON.parse(exam.kelas_peserta) : exam.kelas_peserta
-        }));
+        // Ambil detail pemetaan guru per ujian
+        const examIds = data.map(d => d.id);
+        let teacherMap = {};
+        if (examIds.length > 0) {
+            const [mappings] = await db.query(`
+                SELECT ext.exam_id, ext.teacher_id, ext.class_id, st.nama_lengkap, c.nama_kelas
+                FROM exam_teachers ext
+                JOIN users_staff st ON ext.teacher_id = st.id
+                LEFT JOIN classes c ON ext.class_id = c.id
+                WHERE ext.exam_id IN (?)
+            `, [examIds]);
+
+            mappings.forEach(m => {
+                if (!teacherMap[m.exam_id]) teacherMap[m.exam_id] = [];
+                teacherMap[m.exam_id].push(m);
+            });
+        }
+
+        const formattedData = data.map(exam => {
+            const assignments = teacherMap[exam.id] || [];
+            const guruIds = assignments.length > 0
+                ? [...new Set(assignments.map(a => a.teacher_id))]
+                : (exam.guru_id ? [exam.guru_id] : []);
+
+            return {
+                ...exam,
+                kelas_peserta: safeParseJSON(exam.kelas_peserta, []),
+                guru_ids: guruIds,
+                teacher_assignments: assignments
+            };
+        });
 
         res.json({ success: true, data: formattedData });
     } catch (error) {
@@ -71,7 +109,7 @@ const getExams = async (req, res) => {
     }
 };
 
-// [READ SINGLE] Mengambil satu ujian beserta info Mapel
+// [READ SINGLE] Mengambil satu ujian beserta info Mapel & Multi-Guru
 const getExamById = async (req, res) => {
     try {
         const { id } = req.params;
@@ -82,55 +120,121 @@ const getExamById = async (req, res) => {
             WHERE e.id = ?
         `;
         const [exams] = await db.query(query, [id]);
-        
+
         if (exams.length === 0) {
             return res.status(404).json({ success: false, message: 'Jadwal ujian tidak ditemukan' });
         }
-        res.json({ success: true, data: exams[0] });
+
+        const [assignments] = await db.query(
+            'SELECT teacher_id, class_id FROM exam_teachers WHERE exam_id = ?',
+            [id]
+        );
+
+        const guruIds = assignments.length > 0
+            ? [...new Set(assignments.map(a => a.teacher_id))]
+            : (exams[0].guru_id ? [exams[0].guru_id] : []);
+
+        res.json({
+            success: true,
+            data: {
+                ...exams[0],
+                kelas_peserta: safeParseJSON(exams[0].kelas_peserta, []),
+                guru_ids: guruIds,
+                teacher_assignments: assignments
+            }
+        });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
+    }
+};
+
+// Helper internal untuk menyinkronkan tabel exam_teachers
+const syncExamTeachers = async (connection, examId, guruId, guruIds, teacherAssignments) => {
+    await connection.query('DELETE FROM exam_teachers WHERE exam_id = ?', [examId]);
+
+    let rowsToInsert = [];
+
+    if (Array.isArray(teacherAssignments) && teacherAssignments.length > 0) {
+        rowsToInsert = teacherAssignments
+            .filter(item => item.teacher_id)
+            .map(item => [examId, Number(item.teacher_id), item.class_id ? Number(item.class_id) : null]);
+    } else if (Array.isArray(guruIds) && guruIds.length > 0) {
+        rowsToInsert = [...new Set(guruIds.map(Number))]
+            .filter(Boolean)
+            .map(tId => [examId, tId, null]);
+    } else if (guruId) {
+        rowsToInsert = [[examId, Number(guruId), null]];
+    }
+
+    if (rowsToInsert.length > 0) {
+        await connection.query(
+            'INSERT INTO exam_teachers (exam_id, teacher_id, class_id) VALUES ?',
+            [rowsToInsert]
+        );
     }
 };
 
 // [CREATE] Membuat Ujian Baru
 const createExam = async (req, res) => {
+    const connection = await db.getConnection();
     try {
-        const { 
-            academic_year_id, exam_type_id, subject_id, kelas_peserta, guru_id, 
-            tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active 
+        const {
+            academic_year_id, exam_type_id, subject_id, kelas_peserta,
+            guru_id, guru_ids, teacher_assignments,
+            tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active
         } = req.body;
 
-        const kelasPesertaJSON = JSON.stringify(kelas_peserta);
+        await connection.beginTransaction();
+
+        const primaryGuruId = guru_id
+            || (Array.isArray(guru_ids) && guru_ids.length > 0 ? guru_ids[0] : null)
+            || (Array.isArray(teacher_assignments) && teacher_assignments.length > 0 ? teacher_assignments[0].teacher_id : null);
+
+        const kelasPesertaJSON = JSON.stringify(kelas_peserta || []);
 
         const query = `
             INSERT INTO exams 
             (academic_year_id, exam_type_id, subject_id, kelas_peserta, guru_id, tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active) 
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) 
-        `; 
+        `;
 
         const values = [
-            academic_year_id, exam_type_id, subject_id, kelasPesertaJSON, guru_id, 
-            tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, 
-            is_active !== undefined ? is_active : 1 
+            academic_year_id, exam_type_id, subject_id, kelasPesertaJSON, primaryGuruId,
+            tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time,
+            is_active !== undefined ? is_active : 1
         ];
 
-        await db.query(query, values);
+        const [result] = await connection.query(query, values);
+        await syncExamTeachers(connection, result.insertId, primaryGuruId, guru_ids, teacher_assignments);
+
+        await connection.commit();
         res.json({ success: true, message: 'Jadwal ujian berhasil dibuat!' });
     } catch (error) {
+        await connection.rollback();
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        connection.release();
     }
 };
 
 // [UPDATE] Edit Data Ujian
 const updateExam = async (req, res) => {
+    const connection = await db.getConnection();
     try {
         const { id } = req.params;
-        const { 
-            academic_year_id, exam_type_id, subject_id, kelas_peserta, guru_id, 
-            tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active 
+        const {
+            academic_year_id, exam_type_id, subject_id, kelas_peserta,
+            guru_id, guru_ids, teacher_assignments,
+            tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active
         } = req.body;
 
-        const kelasPesertaJSON = JSON.stringify(kelas_peserta);
+        await connection.beginTransaction();
+
+        const primaryGuruId = guru_id
+            || (Array.isArray(guru_ids) && guru_ids.length > 0 ? guru_ids[0] : null)
+            || (Array.isArray(teacher_assignments) && teacher_assignments.length > 0 ? teacher_assignments[0].teacher_id : null);
+
+        const kelasPesertaJSON = JSON.stringify(kelas_peserta || []);
 
         const query = `
             UPDATE exams 
@@ -141,19 +245,26 @@ const updateExam = async (req, res) => {
         `;
 
         const values = [
-            academic_year_id, exam_type_id, subject_id, kelasPesertaJSON, guru_id, 
+            academic_year_id, exam_type_id, subject_id, kelasPesertaJSON, primaryGuruId,
             tanggal_ujian, waktu_mulai, waktu_selesai, durasi, min_work_time, is_active, id
         ];
 
-        const [result] = await db.query(query, values);
+        const [result] = await connection.query(query, values);
 
         if (result.affectedRows === 0) {
+            await connection.rollback();
             return res.status(404).json({ success: false, message: 'Data ujian tidak ditemukan.' });
         }
 
+        await syncExamTeachers(connection, id, primaryGuruId, guru_ids, teacher_assignments);
+
+        await connection.commit();
         res.json({ success: true, message: 'Jadwal ujian berhasil diperbarui!' });
     } catch (error) {
+        await connection.rollback();
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        connection.release();
     }
 };
 
@@ -166,17 +277,15 @@ const deleteExam = async (req, res) => {
 
         const [checkData] = await connection.query('SELECT id FROM student_exams WHERE exam_id = ? LIMIT 1', [id]);
         if (checkData.length > 0) {
-            connection.release();
-            return res.status(400).json({ 
-                success: false, 
-                message: 'GAGAL: Ujian sudah dikerjakan siswa! Nonaktifkan saja.' 
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: 'GAGAL: Ujian sudah dikerjakan siswa! Nonaktifkan saja.'
             });
         }
 
-        // 👇 PERBAIKAN: Hapus soal yang terhubung HANYA dengan jadwal ujian ini (exam_id), BUKAN dihapus semua berdasarkan mapel (subject_id)
         await connection.query('DELETE FROM questions WHERE exam_id = ?', [id]);
-        
-        // Setelah soal spesifik ujian ini dihapus, baru hapus jadwal ujiannya
+        await connection.query('DELETE FROM exam_teachers WHERE exam_id = ?', [id]);
         await connection.query('DELETE FROM exams WHERE id = ?', [id]);
 
         await connection.commit();
@@ -229,11 +338,11 @@ const exportNilaiExcel = async (req, res) => {
     }
 };
 
-module.exports = { 
-    getExams, 
+module.exports = {
+    getExams,
     getExamById,
-    createExam, 
-    updateExam, 
-    deleteExam, 
-    exportNilaiExcel 
+    createExam,
+    updateExam,
+    deleteExam,
+    exportNilaiExcel
 };

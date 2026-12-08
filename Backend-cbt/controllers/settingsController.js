@@ -66,17 +66,29 @@ const deleteKkmSetting = async (req, res) => {
     }
 };
 
+// Helper konversi semester ke ENUM('1','2') sesuai struktur tabel report_distribution_dates
+const normalizeSemesterEnum = (sem) => {
+    const val = String(sem || '').trim().toLowerCase();
+    if (val === '1' || val === 'ganjil') return '1';
+    if (val === '2' || val === 'genap') return '2';
+    return '1';
+};
+
 // ==========================================
-// 📅 TANGGAL PEMBAGIAN RAPOR (CRUD)
+// 📅 TANGGAL PEMBAGIAN RAPOR (CRUD TERDOKUMENTASI)
 // ==========================================
 
 const getReportDates = async (req, res) => {
-    const { academic_year_id } = req.query;
     try {
-        const [rows] = await db.query(
-            'SELECT * FROM report_distribution_dates WHERE academic_year_id = ? ORDER BY semester, tanggal_pembagian ASC',
-            [academic_year_id]
-        );
+        const [rows] = await db.query(`
+            SELECT 
+                r.*,
+                ay.tahun_pelajaran,
+                ay.semester AS semester_tahun
+            FROM report_distribution_dates r
+            LEFT JOIN academic_years ay ON r.academic_year_id = ay.id
+            ORDER BY ay.id DESC, r.tanggal_pembagian DESC, r.id DESC
+        `);
         res.json({ success: true, data: rows });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -85,21 +97,34 @@ const getReportDates = async (req, res) => {
 
 const saveReportDate = async (req, res) => {
     const { academic_year_id, tipe_ujian, tanggal_pembagian } = req.body;
-    
+
     try {
         const [yearData] = await db.query('SELECT semester FROM academic_years WHERE id = ?', [academic_year_id]);
-        
         if (yearData.length === 0) {
             return res.status(404).json({ success: false, message: 'Tahun Ajaran tidak ditemukan' });
         }
-        
-        const semester = yearData[0].semester;
+
+        const semesterEnum = normalizeSemesterEnum(yearData[0].semester);
+
+        // Cegah duplikat untuk tahun ajaran & tipe ujian yang sama (update jika sudah ada)
+        const [existing] = await db.query(
+            'SELECT id FROM report_distribution_dates WHERE academic_year_id = ? AND tipe_ujian = ?',
+            [academic_year_id, tipe_ujian]
+        );
+
+        if (existing.length > 0) {
+            await db.query(
+                'UPDATE report_distribution_dates SET semester = ?, tanggal_pembagian = ? WHERE id = ?',
+                [semesterEnum, tanggal_pembagian, existing[0].id]
+            );
+            return res.json({ success: true, message: 'Jadwal pembagian rapor diperbarui!' });
+        }
 
         await db.query(
             'INSERT INTO report_distribution_dates (academic_year_id, semester, tipe_ujian, tanggal_pembagian) VALUES (?, ?, ?, ?)',
-            [academic_year_id, semester, tipe_ujian, tanggal_pembagian]
+            [academic_year_id, semesterEnum, tipe_ujian, tanggal_pembagian]
         );
-        res.json({ success: true, message: 'Tanggal pembagian rapor berhasil ditambahkan!' });
+        res.json({ success: true, message: 'Jadwal pembagian rapor berhasil ditambahkan!' });
     } catch (error) {
         console.error(error);
         res.status(500).json({ success: false, message: error.message });
@@ -108,13 +133,21 @@ const saveReportDate = async (req, res) => {
 
 const updateReportDate = async (req, res) => {
     const { id } = req.params;
-    const { semester, tipe_ujian, tanggal_pembagian } = req.body;
+    const { academic_year_id, tipe_ujian, tanggal_pembagian } = req.body;
     try {
+        let semesterEnum = req.body.semester ? normalizeSemesterEnum(req.body.semester) : null;
+        if (academic_year_id) {
+            const [yearData] = await db.query('SELECT semester FROM academic_years WHERE id = ?', [academic_year_id]);
+            if (yearData.length > 0) {
+                semesterEnum = normalizeSemesterEnum(yearData[0].semester);
+            }
+        }
+
         await db.query(
-            'UPDATE report_distribution_dates SET semester = ?, tipe_ujian = ?, tanggal_pembagian = ? WHERE id = ?',
-            [semester, tipe_ujian, tanggal_pembagian, id]
+            'UPDATE report_distribution_dates SET academic_year_id = COALESCE(?, academic_year_id), semester = COALESCE(?, semester), tipe_ujian = ?, tanggal_pembagian = ? WHERE id = ?',
+            [academic_year_id || null, semesterEnum, tipe_ujian, tanggal_pembagian, id]
         );
-        res.json({ success: true, message: 'Tanggal pembagian rapor diperbarui!' });
+        res.json({ success: true, message: 'Jadwal pembagian rapor diperbarui!' });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -124,7 +157,7 @@ const deleteReportDate = async (req, res) => {
     const { id } = req.params;
     try {
         await db.query('DELETE FROM report_distribution_dates WHERE id = ?', [id]);
-        res.json({ success: true, message: 'Tanggal pembagian rapor dihapus!' });
+        res.json({ success: true, message: 'Jadwal pembagian rapor dihapus!' });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
@@ -137,10 +170,10 @@ const getHomeroomTeachers = async (req, res) => {
     const { academic_year_id } = req.query;
     try {
         let query = `
-            SELECT ht.id, ht.class_id, c.nama_kelas, ht.teacher_id, t.nama AS nama_guru
+            SELECT ht.id, ht.class_id, c.nama_kelas, ht.teacher_id, t.nama_lengkap AS nama_guru
             FROM homeroom_teachers ht
             JOIN classes c ON ht.class_id = c.id
-            JOIN users_guru t ON ht.teacher_id = t.id
+            JOIN users_staff t ON ht.teacher_id = t.id
         `;
         let params = [];
 

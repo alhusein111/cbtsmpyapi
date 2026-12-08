@@ -1,36 +1,43 @@
 const express = require('express');
 const router = express.Router();
-const { 
-    getHomeroomData, 
-    saveHomeroomData, 
+const {
+    getHomeroomTeachers,
+    assignHomeroomTeacher,
+    removeHomeroomTeacher,
+    getMyHomeroomClasses,
+    getHomeroomData,
+    saveHomeroomData,
     getLegerData,
-    getExtracurricularList,          // <-- Import
-    getStudentExtracurriculars,      // <-- Import
-    saveStudentExtracurriculars      // <-- Import
+    getExtracurricularList,
+    getStudentExtracurriculars,
+    saveStudentExtracurriculars,
+    getStudentAchievements,
+    addStudentAchievement,
+    deleteStudentAchievement
 } = require('../controllers/homeroomController');
 const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
 
-// ---------------------------------
-// ROUTE KEWALIAN (ABSEN & CATATAN)
-// ---------------------------------
-router.get('/data', verifyToken, getHomeroomData);
-router.post('/data', verifyToken, checkRole('wali_kelas', 'admin'), saveHomeroomData);
+// Plotting Wali Kelas
+router.get('/teachers', verifyToken, getHomeroomTeachers);
+router.post('/teachers', verifyToken, checkRole('admin'), assignHomeroomTeacher);
+router.delete('/teachers/:id', verifyToken, checkRole('admin'), removeHomeroomTeacher);
+router.get('/my-classes', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), getMyHomeroomClasses);
 
-// ---------------------------------
-// ROUTE LEGER / DKN
-// ---------------------------------
-router.get('/leger', verifyToken, checkRole('wali_kelas', 'admin'), getLegerData);
+// Kewalian (Absensi, Catatan, Keputusan)
+router.get('/data', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), getHomeroomData);
+router.post('/data', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), saveHomeroomData);
 
-// ---------------------------------
-// ROUTE EKSTRAKURIKULER
-// ---------------------------------
-// 1. Ambil list master Ekskul (Pramuka, PMR, dll) untuk dropdown di Frontend
+// Leger / DKN
+router.get('/leger', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), getLegerData);
+
+// Ekstrakurikuler
 router.get('/ekskul/list', verifyToken, getExtracurricularList);
+router.get('/ekskul/student', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), getStudentExtracurriculars);
+router.post('/ekskul/student', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), saveStudentExtracurriculars);
 
-// 2. Ambil data ekskul yang sudah diinput siswa
-router.get('/ekskul/student', verifyToken, getStudentExtracurriculars);
-
-// 3. Simpan data ekskul siswa
-router.post('/ekskul/student', verifyToken, checkRole('wali_kelas', 'admin'), saveStudentExtracurriculars);
+// Prestasi Siswa
+router.get('/achievements', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), getStudentAchievements);
+router.post('/achievements', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), addStudentAchievement);
+router.delete('/achievements/:id', verifyToken, checkRole('guru', 'admin', 'kepala_sekolah'), deleteStudentAchievement);
 
 module.exports = router;
