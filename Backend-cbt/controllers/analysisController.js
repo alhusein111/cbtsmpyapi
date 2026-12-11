@@ -42,7 +42,7 @@ const verifyExamAccess = async (examId, user) => {
     return { allowed: true, exam };
 };
 
-// Helper: Ambil daftar kelas peserta ujian dari JSON kelas_peserta + jumlah siswa selesai
+// Helper: Ambil daftar kelas peserta ujian dari JSON kelas_peserta (dengan fallback dari student_exams)
 const getExamClasses = async (exam) => {
     let classIds = [];
     try {
@@ -56,22 +56,36 @@ const getExamClasses = async (exam) => {
         classIds = [];
     }
 
-    if (classIds.length === 0) return [];
+    if (classIds.length > 0) {
+        const placeholders = classIds.map(() => '?').join(',');
+        const [classes] = await db.query(
+            `SELECT c.id, c.nama_kelas, c.tingkat,
+                    COUNT(DISTINCT se.id) AS jumlah_selesai
+             FROM classes c
+             LEFT JOIN users_siswa s ON s.class_id = c.id
+             LEFT JOIN student_exams se ON se.siswa_id = s.id AND se.exam_id = ? AND se.status = 'Selesai'
+             WHERE c.id IN (${placeholders})
+             GROUP BY c.id, c.nama_kelas, c.tingkat
+             ORDER BY c.nama_kelas ASC`,
+            [exam.id, ...classIds]
+        );
+        if (classes.length > 0) return classes;
+    }
 
-    const placeholders = classIds.map(() => '?').join(',');
-    const [classes] = await db.query(
+    // Fallback: ambil rombel dari peserta yang terdaftar/mengerjakan di student_exams
+    const [fallbackClasses] = await db.query(
         `SELECT c.id, c.nama_kelas, c.tingkat,
-                COUNT(DISTINCT se.id) AS jumlah_selesai
-         FROM classes c
-         LEFT JOIN users_siswa s ON s.class_id = c.id
-         LEFT JOIN student_exams se ON se.siswa_id = s.id AND se.exam_id = ? AND se.status = 'Selesai'
-         WHERE c.id IN (${placeholders})
+                COUNT(DISTINCT CASE WHEN se.status = 'Selesai' THEN se.id END) AS jumlah_selesai
+         FROM student_exams se
+         JOIN users_siswa s ON se.siswa_id = s.id
+         JOIN classes c ON s.class_id = c.id
+         WHERE se.exam_id = ?
          GROUP BY c.id, c.nama_kelas, c.tingkat
          ORDER BY c.nama_kelas ASC`,
-        [exam.id, ...classIds]
+        [exam.id]
     );
 
-    return classes;
+    return fallbackClasses;
 };
 
 // Helper: Ambil KKM dari tabel kkm_settings sesuai Tahun Ajaran & Tingkat Kelas (7/8/9)
@@ -225,7 +239,7 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
     const questionIds = masterQuestions.map(q => q.id);
     const qPlaceholders = questionIds.map(() => '?').join(',');
 
-    // 5. Ambil seluruh opsi jawaban (untuk PG & BS) agar label A, B, C, D dan teksnya muncul
+    // 5. Ambil seluruh opsi jawaban (untuk PG & BS) agar label A, B, C, D, E dan teksnya muncul
     const [allOptions] = await db.query(
         `SELECT id, question_id, teks_opsi, gambar_opsi, is_correct
          FROM question_options

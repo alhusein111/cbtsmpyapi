@@ -4,13 +4,13 @@ import {
   User, Shield, Calendar, FileText, Megaphone, Plus, Edit, Trash2,
   Save, X, Search, ChevronLeft, ChevronRight, Building2, UserCheck,
   Image as ImageIcon, Target, CalendarDays, Database, DownloadCloud,
-  UploadCloud, AlertOctagon, CheckCircle, Filter
+  UploadCloud, AlertOctagon, Filter
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { Toaster, toast } from 'sonner';
 import Swal from 'sweetalert2';
 
-// --- Komponen Switch Toggle Elegan ---
+// --- Komponen Switch Toggle Elegan (Multi/On-Off) ---
 const Switch = ({ checked, onChange }) => (
   <button
     type="button"
@@ -24,6 +24,37 @@ const Switch = ({ checked, onChange }) => (
         checked ? 'translate-x-5' : ''
       }`}
     />
+  </button>
+);
+
+// --- Komponen Radio Button Eksklusif (Single-Select Jenis Ujian) ---
+const ActiveRadio = ({ checked, onChange, label }) => (
+  <button
+    type="button"
+    role="radio"
+    aria-checked={checked}
+    onClick={onChange}
+    title={checked ? 'Jenis ujian ini sedang aktif' : 'Klik untuk mengaktifkan jenis ujian ini'}
+    className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-[11px] font-bold transition-all cursor-pointer ${
+      checked
+        ? 'bg-emerald-50 border-emerald-300 text-emerald-700 shadow-2xs'
+        : 'bg-slate-50 border-slate-200 text-slate-500 hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700'
+    }`}
+  >
+    <span
+      className={`w-4 h-4 rounded-full flex items-center justify-center border transition-all ${
+        checked
+          ? 'border-emerald-600 bg-emerald-600'
+          : 'border-slate-300 bg-white'
+      }`}
+    >
+      <span
+        className={`w-1.5 h-1.5 rounded-full bg-white transition-transform ${
+          checked ? 'scale-100' : 'scale-0'
+        }`}
+      />
+    </span>
+    <span>{label}</span>
   </button>
 );
 
@@ -155,7 +186,14 @@ const Pengaturan = () => {
   const fetchExamTypes = async () => {
     try {
       const res = await api.get('/api/master/exam-types');
-      if (res.data.success) setExamTypes(res.data.data);
+      if (res.data.success) {
+        setExamTypes(res.data.data);
+        const activeExamObj = res.data.data.find(et => et.is_active === 1 || et.is_active === true);
+        if (activeExamObj) {
+          localStorage.setItem('activeExamType', activeExamObj.nama_ujian || '');
+          localStorage.setItem('activeExamCode', activeExamObj.kode_ujian || '');
+        }
+      }
     } catch (err) {
       console.error(err);
     }
@@ -334,15 +372,18 @@ const Pengaturan = () => {
     }
   };
 
-  const handleSetActiveTipe = async (id) => {
+  const handleSetActiveTipe = async (et) => {
+    if (et.is_active === 1 || et.is_active === true) return;
     try {
-      const res = await api.put(`/api/settings/ujian/${id}/aktif`);
+      const res = await api.put(`/api/settings/ujian/${et.id}/aktif`);
       if (res.data.success) {
-        toast.success('Tipe ujian aktif berhasil diperbarui!');
+        toast.success(`Jenis ujian "${et.nama_ujian}" ditetapkan sebagai aktif!`);
+        localStorage.setItem('activeExamType', et.nama_ujian || '');
+        localStorage.setItem('activeExamCode', et.kode_ujian || '');
         fetchExamTypes();
       }
     } catch {
-      toast.error('Gagal mengubah status tipe ujian.');
+      toast.error('Gagal mengubah status jenis ujian.');
     }
   };
 
@@ -1135,13 +1176,15 @@ const Pengaturan = () => {
             </div>
           )}
 
-          {/* TAB: UJIAN (HANYA ADMIN) */}
+          {/* TAB: UJIAN (HANYA ADMIN — RADIO BUTTON EKSKLUSIF) */}
           {userRole === 'admin' && activeTab === 'ujian' && (
             <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
               <div className="px-5 py-4 border-b border-slate-100 flex justify-between items-center gap-3">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">Jenis Ujian</h2>
-                  <p className="text-xs text-slate-500">Pilih jenis ujian yang sedang aktif untuk input &amp; cetak raport.</p>
+                  <p className="text-xs text-slate-500">
+                    Pilih satu jenis ujian aktif sebagai acuan input nilai, hasil ujian, dan cetak raport.
+                  </p>
                 </div>
                 <button
                   onClick={() => openModal('ujian')}
@@ -1158,63 +1201,58 @@ const Pengaturan = () => {
                       <th className="py-3 px-4 whitespace-nowrap w-12 text-center">No</th>
                       <th className="py-3 px-4 whitespace-nowrap">Kode Ujian</th>
                       <th className="py-3 px-4 whitespace-nowrap">Nama Ujian</th>
-                      <th className="py-3 px-4 whitespace-nowrap text-center">Status</th>
-                      <th className="py-3 px-4 whitespace-nowrap text-center w-28">Aksi</th>
+                      <th className="py-3 px-4 whitespace-nowrap text-center">Status Aktif</th>
+                      <th className="py-3 px-4 whitespace-nowrap text-center w-24">Aksi</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {resUjian.data.length > 0 ? (
-                      resUjian.data.map((et, index) => (
-                        <tr key={et.id} className="hover:bg-slate-50/80 transition-colors">
-                          <td className="py-3 px-4 whitespace-nowrap text-center text-slate-500 font-medium">
-                            {resUjian.startIndex + index}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap font-bold text-slate-800">
-                            {et.kode_ujian}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap text-slate-700 font-medium">
-                            {et.nama_ujian}
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap text-center">
-                            <span
-                              className={`px-2.5 py-0.5 text-[11px] font-bold rounded-full ${
-                                et.is_active
-                                  ? 'bg-emerald-100 text-emerald-700'
-                                  : 'bg-slate-100 text-slate-500'
-                              }`}
-                            >
-                              {et.is_active ? 'Aktif' : 'Nonaktif'}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 whitespace-nowrap text-center">
-                            <div className="inline-flex items-center gap-1">
-                              {!et.is_active && (
+                      resUjian.data.map((et, index) => {
+                        const isExamActive = et.is_active === 1 || et.is_active === true;
+                        return (
+                          <tr
+                            key={et.id}
+                            className={`transition-colors ${
+                              isExamActive ? 'bg-emerald-50/35 hover:bg-emerald-50/60' : 'hover:bg-slate-50/80'
+                            }`}
+                          >
+                            <td className="py-3 px-4 whitespace-nowrap text-center text-slate-500 font-medium">
+                              {resUjian.startIndex + index}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap font-bold text-slate-800">
+                              {et.kode_ujian}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-slate-700 font-medium">
+                              {et.nama_ujian}
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-center">
+                              <ActiveRadio
+                                checked={isExamActive}
+                                label={isExamActive ? 'Aktif' : 'Nonaktif'}
+                                onChange={() => handleSetActiveTipe(et)}
+                              />
+                            </td>
+                            <td className="py-3 px-4 whitespace-nowrap text-center">
+                              <div className="inline-flex items-center gap-1">
                                 <button
-                                  onClick={() => handleSetActiveTipe(et.id)}
-                                  className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition"
-                                  title="Set Aktif"
+                                  onClick={() => openModal('ujian', et)}
+                                  className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
+                                  title="Edit"
                                 >
-                                  <CheckCircle size={15} />
+                                  <Edit size={15} />
                                 </button>
-                              )}
-                              <button
-                                onClick={() => openModal('ujian', et)}
-                                className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition"
-                                title="Edit"
-                              >
-                                <Edit size={15} />
-                              </button>
-                              <button
-                                onClick={() => handleDelete('ujian', et.id)}
-                                className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition"
-                                title="Hapus"
-                              >
-                                <Trash2 size={15} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))
+                                <button
+                                  onClick={() => handleDelete('ujian', et.id)}
+                                  className="p-1.5 text-red-600 hover:bg-red-50 rounded-lg transition"
+                                  title="Hapus"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
                     ) : (
                       <tr>
                         <td colSpan="5" className="py-8 text-center text-slate-400">

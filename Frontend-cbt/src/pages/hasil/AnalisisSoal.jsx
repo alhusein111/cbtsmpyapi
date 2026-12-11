@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -17,12 +18,14 @@ import {
   CheckCircle2,
   Loader2,
   BookOpen,
-  Filter,
-  RotateCcw,
+  Calendar,
+  ClipboardCheck,
+  Layers,
   Target,
   HelpCircle,
   Table2,
   ListChecks,
+  Eye,
   X
 } from 'lucide-react';
 import XLSX from 'xlsx-js-style';
@@ -30,20 +33,43 @@ import { toast } from 'sonner';
 import api from '../../api/axiosConfig';
 import { useSettings } from '../../context/SettingsContext';
 
+// Normalisasi kategori ujian agar konsisten dengan KehadiranUjian & CetakRaport
+const normalizeBaseExamType = (raw) => {
+  const val = String(raw || '').trim().toUpperCase();
+  if (val.includes('PSTS') || val.includes('PTS')) return 'PSTS';
+  if (val.includes('PSAT') || val.includes('PAT')) return 'PSAT';
+  if (val.includes('PSAJ') || val.includes('US')) return 'PSAJ';
+  if (val.includes('PSAS') || val.includes('PAS')) return 'PSAS';
+  return 'PSAS';
+};
+
+// Helper: Memecah array menjadi beberapa potongan untuk cetak matriks lebar di kertas A4 Landscape
+const chunkArray = (arr, size) => {
+  const result = [];
+  for (let i = 0; i < arr.length; i += size) {
+    result.push({
+      startIdx: i,
+      items: arr.slice(i, i + size)
+    });
+  }
+  return result;
+};
+
 const AnalisisSoal = () => {
   const { exam_id: paramExamId } = useParams();
   const navigate = useNavigate();
   const { settings } = useSettings();
 
-  // State Daftar Ujian & Filter Bertingkat
-  const [examList, setExamList] = useState([]);
-  const [filterTahunAjaran, setFilterTahunAjaran] = useState('');
-  const [filterTipeUjian, setFilterTipeUjian] = useState('');
-  const [filterTingkat, setFilterTingkat] = useState('');
-  const [defaultTahunAjaran, setDefaultTahunAjaran] = useState('');
-  const [defaultTipeUjian, setDefaultTipeUjian] = useState('');
+  // State Tahun Ajaran & Jenis Ujian Aktif (Terkunci dari Pengaturan -> Jenis Ujian)
+  const [academicYearId, setAcademicYearId] = useState(localStorage.getItem('activeYearId') || '');
+  const [academicYearText, setAcademicYearText] = useState(localStorage.getItem('activeYearText') || 'Memuat...');
+  const [tipeUjianBadge, setTipeUjianBadge] = useState('PSAS');
+  const [rawTipeUjian, setRawTipeUjian] = useState('');
+  const [settingsReady, setSettingsReady] = useState(false);
 
-  // State Ujian & Sampel Kelas Terpilih
+  // State Daftar Ujian & Filter Tingkat
+  const [examList, setExamList] = useState([]);
+  const [filterTingkat, setFilterTingkat] = useState('Semua');
   const [selectedExamId, setSelectedExamId] = useState(paramExamId ? String(paramExamId) : '');
   const [selectedClassId, setSelectedClassId] = useState('0'); // '0' = Semua Kelas
 
@@ -54,7 +80,7 @@ const AnalisisSoal = () => {
   const [lastProcessed, setLastProcessed] = useState(null);
   const [emptyMessage, setEmptyMessage] = useState('');
 
-  // State UI, Tab Aktif, Panduan & Filter Tabel
+  // State UI, Tab Aktif, Panduan, Modal Detail & Print Preview
   const [activeTab, setActiveTab] = useState('butir'); // 'butir' | 'matriks'
   const [showGuide, setShowGuide] = useState(false);
   const [isLoadingExams, setIsLoadingExams] = useState(true);
@@ -64,113 +90,112 @@ const AnalisisSoal = () => {
   const [filterStatus, setFilterStatus] = useState('ALL'); // ALL | PERTAHANKAN | REVISI | BUANG | SUKAR
   const [searchSoal, setSearchSoal] = useState('');
   const [searchSiswa, setSearchSiswa] = useState('');
+  const [selectedStudentMatrix, setSelectedStudentMatrix] = useState(null);
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
+  const [printMode, setPrintMode] = useState('butir'); // 'butir' | 'matriks'
 
-  const backendLogoUrl = `${import.meta.env.VITE_API_URL}/uploads/logos/`;
-
-  // Sinkronkan jika URL parameter berubah
   useEffect(() => {
     if (paramExamId) {
       setSelectedExamId(String(paramExamId));
     }
   }, [paramExamId]);
 
-  // 1. Ambil Setting Aktif + Daftar Ujian (Oto-matching Tahun Ajaran & Tipe Ujian Aktif)
+  // 1. Ambil Pengaturan Tahun Ajaran Aktif & Jenis Ujian Aktif (Terkunci)
   useEffect(() => {
-    const fetchInitialData = async () => {
+    const fetchActiveSettings = async () => {
+      try {
+        const resAktif = await api.get('/api/settings/aktif');
+        if (resAktif.data?.success && resAktif.data?.data) {
+          const d = resAktif.data.data;
+
+          if (d.academic_year_id) {
+            setAcademicYearId(String(d.academic_year_id));
+            localStorage.setItem('activeYearId', String(d.academic_year_id));
+          }
+
+          if (d.tahun_pelajaran && d.semester) {
+            const formattedTA = `${d.tahun_pelajaran} (Semester ${d.semester})`;
+            setAcademicYearText(formattedTA);
+            localStorage.setItem('activeYearText', formattedTA);
+          } else if (d.tahun_ajaran) {
+            setAcademicYearText(d.tahun_ajaran);
+          }
+
+          const detectedLabel = d.tipe_ujian || d.kode_ujian || 'PSAS';
+          setTipeUjianBadge(normalizeBaseExamType(detectedLabel));
+          setRawTipeUjian(detectedLabel);
+        }
+      } catch (err) {
+        console.error('Error mengambil pengaturan aktif:', err);
+      } finally {
+        setSettingsReady(true);
+      }
+    };
+
+    fetchActiveSettings();
+  }, []);
+
+  // 2. Muat Daftar Jadwal Ujian Khusus Periode Aktif
+  useEffect(() => {
+    if (!settingsReady) return;
+
+    const fetchExamsForPeriod = async () => {
       setIsLoadingExams(true);
       try {
-        const [settingRes, examRes] = await Promise.all([
-          api.get('/api/settings/aktif'),
-          api.get('/api/admin/hasil/daftar-ujian')
-        ]);
+        const params = {};
+        if (!paramExamId) {
+          if (academicYearId) params.academic_year_id = academicYearId;
+          if (rawTipeUjian) params.tipe_ujian = rawTipeUjian;
+        }
 
+        const examRes = await api.get('/api/admin/hasil/daftar-ujian', { params });
         const list = examRes.data?.success ? examRes.data.data || [] : [];
         setExamList(list);
 
-        let tahunAktif = '';
-        let tipeAktif = '';
-
-        if (settingRes.data?.success && settingRes.data.data) {
-          const { tahun_pelajaran, semester, tipe_ujian } = settingRes.data.data;
-          tipeAktif = tipe_ujian || '';
-
-          if (tahun_pelajaran) {
-            tahunAktif = semester && !tahun_pelajaran.includes('-')
-              ? `${tahun_pelajaran} - ${semester}`
-              : tahun_pelajaran;
-          }
-
-          if (tahunAktif && list.length > 0) {
-            const isExact = list.some((e) => e.tahun_ajaran === tahunAktif);
-            if (!isExact && tahun_pelajaran) {
-              const matched = list.find(
-                (e) => e.tahun_ajaran && e.tahun_ajaran.includes(tahun_pelajaran)
-              );
-              if (matched) tahunAktif = matched.tahun_ajaran;
+        if (list.length > 0) {
+          if (paramExamId) {
+            setSelectedExamId(String(paramExamId));
+          } else {
+            const stillExists = list.some((e) => String(e.id) === String(selectedExamId));
+            if (!stillExists) {
+              setSelectedExamId(String(list[0].id));
+              setSelectedClassId('0');
             }
           }
+        } else if (!paramExamId) {
+          setSelectedExamId('');
+          setAnalysisData(null);
+          setEmptyMessage(`Tidak ada jadwal ujian untuk periode ${rawTipeUjian || tipeUjianBadge}.`);
         }
-
-        // Jika dibuka via URL /hasil/analisis/:exam_id, sesuaikan filter dengan ujian tersebut
-        if (paramExamId && list.length > 0) {
-          const targetExam = list.find((e) => String(e.id) === String(paramExamId));
-          if (targetExam) {
-            setFilterTahunAjaran(targetExam.tahun_ajaran || '');
-            setFilterTipeUjian(targetExam.tipe_ujian || '');
-            setDefaultTahunAjaran(tahunAktif || targetExam.tahun_ajaran || '');
-            setDefaultTipeUjian(tipeAktif || targetExam.tipe_ujian || '');
-            return;
-          }
-        }
-
-        setFilterTahunAjaran(tahunAktif || '');
-        setDefaultTahunAjaran(tahunAktif || '');
-        setFilterTipeUjian(tipeAktif || '');
-        setDefaultTipeUjian(tipeAktif || '');
       } catch (err) {
-        console.error('Gagal memuat daftar ujian & pengaturan aktif:', err);
-        toast.error('Gagal memuat daftar ujian.');
+        console.error('Gagal memuat daftar ujian:', err);
+        toast.error('Gagal memuat daftar jadwal ujian.');
       } finally {
         setIsLoadingExams(false);
       }
     };
 
-    fetchInitialData();
-  }, [paramExamId]);
+    fetchExamsForPeriod();
+  }, [settingsReady, academicYearId, rawTipeUjian, paramExamId]);
 
-  // Opsi Unik untuk Filter Bertingkat
-  const uniqueTahunAjaran = useMemo(
-    () => [...new Set(examList.map((e) => e.tahun_ajaran).filter(Boolean))],
-    [examList]
-  );
-
-  const uniqueTipeUjian = useMemo(
-    () => [...new Set(examList.map((e) => e.tipe_ujian).filter(Boolean))],
-    [examList]
-  );
-
-  // Daftar Ujian Tersaring sesuai Tahun Ajaran, Tipe Ujian, & Tingkat Kelas
+  // Filter daftar ujian berdasarkan Tingkat Kelas (Semua / 7 / 8 / 9)
   const filteredExamOptions = useMemo(() => {
+    if (filterTingkat === 'Semua') return examList;
     return examList.filter((exam) => {
-      const matchTahun = filterTahunAjaran ? exam.tahun_ajaran === filterTahunAjaran : true;
-      const matchTipe = filterTipeUjian ? exam.tipe_ujian === filterTipeUjian : true;
-      const matchTingkat = filterTingkat
-        ? String(exam.kelas_peserta) === String(filterTingkat) ||
-          (exam.judul && exam.judul.toLowerCase().includes(`kelas ${filterTingkat}`))
-        : true;
-      return matchTahun && matchTipe && matchTingkat;
+      const byField = String(exam.kelas_peserta || '').includes(filterTingkat);
+      const byTitle = String(exam.judul || '').toLowerCase().includes(`kelas ${filterTingkat}`);
+      const byMapel = String(exam.mapel || '').toLowerCase().includes(`kelas ${filterTingkat}`);
+      return byField || byTitle || byMapel;
     });
-  }, [examList, filterTahunAjaran, filterTipeUjian, filterTingkat]);
+  }, [examList, filterTingkat]);
 
-  // Otomatis pilih ujian pertama yang lolos filter jika pilihan saat ini tidak ada di daftar tersaring
+  // Sinkronkan ujian terpilih jika filter tingkat berubah
   useEffect(() => {
-    if (isLoadingExams) return;
+    if (isLoadingExams || paramExamId) return;
     if (filteredExamOptions.length === 0) {
-      if (!paramExamId) {
-        setSelectedExamId('');
-        setAnalysisData(null);
-        setEmptyMessage('Tidak ada jadwal ujian yang sesuai dengan kombinasi filter di atas.');
-      }
+      setSelectedExamId('');
+      setAnalysisData(null);
+      setEmptyMessage(`Tidak ada jadwal ujian Tingkat ${filterTingkat} pada periode ${rawTipeUjian || tipeUjianBadge}.`);
       return;
     }
 
@@ -179,9 +204,9 @@ const AnalisisSoal = () => {
       setSelectedExamId(String(filteredExamOptions[0].id));
       setSelectedClassId('0');
     }
-  }, [filteredExamOptions, isLoadingExams]);
+  }, [filteredExamOptions, isLoadingExams, filterTingkat, paramExamId]);
 
-  // 2. Ambil data analisis setiap kali ujian atau kelas berubah
+  // 3. Ambil data analisis setiap kali ujian atau sampel kelas berubah
   useEffect(() => {
     if (!selectedExamId) return;
     fetchAnalysis(selectedExamId, selectedClassId);
@@ -218,7 +243,7 @@ const AnalisisSoal = () => {
     }
   };
 
-  // 3. Tombol Hitung Ulang (Force Recalculate)
+  // 4. Tombol Hitung Ulang (Force Recalculate)
   const handleRecalculate = async () => {
     if (!selectedExamId) return;
     setIsRecalculating(true);
@@ -240,13 +265,6 @@ const AnalisisSoal = () => {
     } finally {
       setIsRecalculating(false);
     }
-  };
-
-  const handleResetFilters = () => {
-    setFilterTahunAjaran(defaultTahunAjaran);
-    setFilterTipeUjian(defaultTipeUjian);
-    setFilterTingkat('');
-    setSelectedClassId('0');
   };
 
   const toggleRow = (questionId) => {
@@ -358,7 +376,6 @@ const AnalisisSoal = () => {
     const namaKelasLabel = getNamaKelasTerpilih();
     const namaSekolah = (settings?.nama_sekolah || 'SMP YAPI AL-HUSAENI').toUpperCase();
 
-    // Definisi Gaya Sel (xlsx-js-style)
     const thinBorder = {
       top: { style: 'thin', color: { rgb: 'CBD5E1' } },
       bottom: { style: 'thin', color: { rgb: 'CBD5E1' } },
@@ -374,7 +391,7 @@ const AnalisisSoal = () => {
     };
 
     const styleTitle = {
-      font: { bold: true, sz: 13, color: { rgb: '1E3A8A' } },
+      font: { bold: true, sz: 13, color: { rgb: '1E1B4B' } },
       alignment: { vertical: 'center', horizontal: 'left' }
     };
 
@@ -383,7 +400,7 @@ const AnalisisSoal = () => {
       alignment: { vertical: 'center', horizontal: 'left' }
     };
 
-    const makeHeaderStyle = (bgHex = '1E3A8A') => ({
+    const makeHeaderStyle = (bgHex = '1E1B4B') => ({
       font: { bold: true, sz: 10, color: { rgb: 'FFFFFF' } },
       fill: { fgColor: { rgb: bgHex } },
       border: thinBorder,
@@ -397,13 +414,12 @@ const AnalisisSoal = () => {
       alignment: { vertical: 'center', horizontal: align, wrapText: true }
     });
 
-    // Helper membangun sheet bergaya profesional dengan judul, tabel, & blok rumus di bawah tabel
     const buildStyledTableSheet = (
       titleText,
       headers,
       rows,
       colWidths,
-      headerBg = '1E3A8A',
+      headerBg = '1E1B4B',
       cellStyler = null,
       formulaNotes = []
     ) => {
@@ -421,20 +437,17 @@ const AnalisisSoal = () => {
       const merges = [];
       const maxColIdx = Math.max(headers.length - 1, 1);
 
-      // Merge judul atas agar rapi
       merges.push({ s: { r: 0, c: 0 }, e: { r: 0, c: maxColIdx } });
       merges.push({ s: { r: 1, c: 0 }, e: { r: 1, c: maxColIdx } });
 
       if (ws['A1']) ws['A1'].s = styleTitle;
       if (ws['A2']) ws['A2'].s = styleSubTitle;
 
-      // Style Header (Baris indeks 3 / Excel Row 4)
       headers.forEach((_, cIdx) => {
         const ref = XLSX.utils.encode_cell({ r: 3, c: cIdx });
         if (ws[ref]) ws[ref].s = makeHeaderStyle(headerBg);
       });
 
-      // Style Data Rows (Mulai indeks 4 / Excel Row 5)
       rows.forEach((rowArr, rIdx) => {
         rowHeights[rIdx + 4] = { hpt: 22 };
         rowArr.forEach((val, cIdx) => {
@@ -449,13 +462,11 @@ const AnalisisSoal = () => {
         });
       });
 
-      // Tambahkan Blok Rumus, Keterangan Simbol & Kriteria Interpretasi di bawah tabel
       if (formulaNotes && formulaNotes.length > 0) {
-        const startNoteRow = rows.length + 6; // Beri jeda 2 baris kosong setelah tabel
+        const startNoteRow = rows.length + 6;
         rowHeights[startNoteRow - 2] = { hpt: 12 };
         rowHeights[startNoteRow - 1] = { hpt: 12 };
 
-        // Header Blok Keterangan Rumus
         const headerNoteRef = XLSX.utils.encode_cell({ r: startNoteRow, c: 0 });
         ws[headerNoteRef] = {
           v: 'RUMUS PERHITUNGAN, KETERANGAN SIMBOL & KRITERIA INTERPRETASI (PANDUAN GURU)',
@@ -478,7 +489,6 @@ const AnalisisSoal = () => {
         merges.push({ s: { r: startNoteRow, c: 0 }, e: { r: startNoteRow, c: maxColIdx } });
         rowHeights[startNoteRow] = { hpt: 24 };
 
-        // Hitung pembagian kolom label vs detail agar teks penjelasan lebar & terbaca utuh
         const labelEndCol = headers.length <= 2 ? 0 : headers.length <= 6 ? 1 : 2;
         const detailStartCol = Math.min(labelEndCol + 1, maxColIdx);
 
@@ -487,7 +497,6 @@ const AnalisisSoal = () => {
           const lineCount = Math.max(1, Math.ceil(String(detailText).length / 85));
           rowHeights[curRow] = { hpt: Math.max(24, lineCount * 15 + 6) };
 
-          // Sel Label Komponen
           for (let c = 0; c <= labelEndCol; c++) {
             const cRef = XLSX.utils.encode_cell({ r: curRow, c });
             ws[cRef] = {
@@ -505,7 +514,6 @@ const AnalisisSoal = () => {
             merges.push({ s: { r: curRow, c: 0 }, e: { r: curRow, c: labelEndCol } });
           }
 
-          // Sel Isi Rumus & Keterangan
           for (let c = detailStartCol; c <= maxColIdx; c++) {
             const cRef = XLSX.utils.encode_cell({ r: curRow, c });
             ws[cRef] = {
@@ -524,7 +532,6 @@ const AnalisisSoal = () => {
           }
         });
 
-        // Perbarui !ref sheet agar mencakup baris keterangan rumus baru
         const lastRowTotal = startNoteRow + formulaNotes.length;
         ws['!ref'] = XLSX.utils.encode_range({
           s: { r: 0, c: 0 },
@@ -539,9 +546,7 @@ const AnalisisSoal = () => {
 
     const wb = XLSX.utils.book_new();
 
-    // ------------------------------------------------------------------------
     // SHEET 1: RINGKASAN STATISTIK UJIAN & KKM
-    // ------------------------------------------------------------------------
     const ringkasanRows = [
       ['Mata Pelajaran', examInfo.nama_mapel || '-'],
       ['Jenis Ujian', examInfo.jenis_ujian || '-'],
@@ -567,7 +572,7 @@ const AnalisisSoal = () => {
       ['PARAMETER EVALUASI', 'HASIL / KETERANGAN'],
       ringkasanRows,
       [38, 65],
-      '1E3A8A',
+      '1E1B4B',
       (rIdx, cIdx) => makeBodyStyle(rIdx, 'left', null, cIdx === 0 ? '0F172A' : '1E293B', cIdx === 0),
       [
         ['Rata-Rata (Mean / Mt)', 'Rumus: Mt = ΣXi / N | Keterangan: ΣXi = jumlah nilai seluruh peserta ujian, N = jumlah peserta yang menyelesaikan ujian.'],
@@ -578,9 +583,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws1, 'Ringkasan_Statistik');
 
-    // ------------------------------------------------------------------------
-    // SHEET 2: MATRIKS SKOR & JAWABAN PER SISWA (1 = BENAR HIJAU, 0 = SALAH MERAH)
-    // ------------------------------------------------------------------------
+    // SHEET 2: MATRIKS SKOR & JAWABAN PER SISWA
     const nomorSoalHeaders = soalList.map((q) => `S${q.nomor_soal}`);
     const matriksHeaders = [
       'No',
@@ -613,20 +616,7 @@ const AnalisisSoal = () => {
     ]);
 
     const totalSoalCount = soalList.length;
-    const matriksWidths = [
-      5,
-      14,
-      30,
-      11,
-      ...Array(totalSoalCount).fill(4.5),
-      8,
-      8,
-      10,
-      10,
-      10,
-      12,
-      12
-    ];
+    const matriksWidths = [5, 14, 30, 11, ...Array(totalSoalCount).fill(4.5), 8, 8, 10, 10, 10, 12, 12];
 
     const ws2 = buildStyledTableSheet(
       'MATRIKS SKOR & JAWABAN TIAP BUTIR SOAL PER SISWA (1 = BENAR, 0 = SALAH)',
@@ -648,8 +638,7 @@ const AnalisisSoal = () => {
         if (cIdx === matriksHeaders.length - 2) {
           return makeBodyStyle(rIdx, 'center', null, '0F172A', true);
         }
-        const align = cIdx === 2 ? 'left' : 'center';
-        return makeBodyStyle(rIdx, align);
+        return makeBodyStyle(rIdx, cIdx === 2 ? 'left' : 'center');
       },
       [
         ['Kode Jawaban (S1..Sn)', 'Angka 1 (Hijau) = Siswa menjawab benar penuh pada butir soal tersebut | Angka 0 (Merah) = Siswa menjawab salah atau tidak menjawab.'],
@@ -659,9 +648,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws2, 'Matriks_Jawaban_Siswa');
 
-    // ------------------------------------------------------------------------
     // SHEET 3: ANALISIS KESELURUHAN BUTIR SOAL
-    // ------------------------------------------------------------------------
     const allHeaders = [
       'No',
       'Tipe',
@@ -717,8 +704,7 @@ const AnalisisSoal = () => {
           if (str.startsWith('Revisi')) return makeBodyStyle(rIdx, 'center', 'FEF3C7', '92400E', true);
           return makeBodyStyle(rIdx, 'center', 'FEE2E2', '991B1B', true);
         }
-        const align = cIdx === 2 || cIdx === 12 ? 'left' : 'center';
-        return makeBodyStyle(rIdx, align);
+        return makeBodyStyle(rIdx, cIdx === 2 || cIdx === 12 ? 'left' : 'center');
       },
       [
         ['1. Tingkat Kesukaran (P)', 'Rumus: P = B / N (untuk MJ: P = ΣSi / (N × Bobot)) | Kriteria: < 0,30 = Sukar | 0,30 – 0,70 = Sedang (Ideal) | > 0,70 = Mudah.'],
@@ -729,9 +715,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws3, 'Analisis_Keseluruhan');
 
-    // ------------------------------------------------------------------------
-    // SHEET 4: ANALISIS PER TIPE SOAL (PG, BENAR/SALAH, MENJODOHKAN)
-    // ------------------------------------------------------------------------
+    // SHEET 4: ANALISIS PER TIPE SOAL
     const tipeGroups = [
       { kode: 'PG', label: 'PILIHAN GANDA (PG)' },
       { kode: 'BS', label: 'BENAR / SALAH (BS)' },
@@ -741,23 +725,21 @@ const AnalisisSoal = () => {
     const groupedRows = [];
     tipeGroups.forEach((grp) => {
       const items = soalList.filter((s) => s.tipe_soal === grp.kode);
-      if (items.length > 0) {
-        items.forEach((item) => {
-          groupedRows.push([
-            grp.label,
-            item.nomor_soal,
-            item.teks_soal,
-            item.kunci_jawaban,
-            item.bobot,
-            item.jumlah_benar,
-            item.jumlah_salah,
-            item.kesukaran?.indeks,
-            item.daya_pembeda?.indeks,
-            item.validitas?.r_pbi,
-            item.rekomendasi
-          ]);
-        });
-      }
+      items.forEach((item) => {
+        groupedRows.push([
+          grp.label,
+          item.nomor_soal,
+          item.teks_soal,
+          item.kunci_jawaban,
+          item.bobot,
+          item.jumlah_benar,
+          item.jumlah_salah,
+          item.kesukaran?.indeks,
+          item.daya_pembeda?.indeks,
+          item.validitas?.r_pbi,
+          item.rekomendasi
+        ]);
+      });
     });
 
     const ws4 = buildStyledTableSheet(
@@ -774,9 +756,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws4, 'Analisis_PG_BS_MJ');
 
-    // ------------------------------------------------------------------------
     // SHEET 5: TINGKAT KESUKARAN (P)
-    // ------------------------------------------------------------------------
     const kesukaranRows = soalList.map((item) => [
       item.nomor_soal,
       item.tipe_soal,
@@ -815,9 +795,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws5, 'Tingkat_Kesukaran');
 
-    // ------------------------------------------------------------------------
     // SHEET 6: DAYA PEMBEDA (D)
-    // ------------------------------------------------------------------------
     const dayaPembedaRows = soalList.map((item) => {
       const kelN = stat.jumlah_kelompok_27 || 1;
       const pa = Number(((item.benar_atas ?? 0) / kelN).toFixed(2));
@@ -858,9 +836,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws6, 'Daya_Pembeda');
 
-    // ------------------------------------------------------------------------
-    // SHEET 7: VALIDITAS BUTIR SOAL (POINT-BISERIAL r_pbi)
-    // ------------------------------------------------------------------------
+    // SHEET 7: VALIDITAS BUTIR SOAL
     const validitasRows = soalList.map((item) => [
       item.nomor_soal,
       item.tipe_soal,
@@ -895,9 +871,7 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws7, 'Validitas_Butir');
 
-    // ------------------------------------------------------------------------
     // SHEET 8: RELIABILITAS UJIAN (KR-20)
-    // ------------------------------------------------------------------------
     const kr20Rows = soalList.map((item) => [
       item.nomor_soal,
       item.tipe_soal,
@@ -936,34 +910,43 @@ const AnalisisSoal = () => {
     );
     XLSX.utils.book_append_sheet(wb, ws8, 'Reliabilitas_KR20');
 
-    // ------------------------------------------------------------------------
-    // SHEET 9: TINDAK LANJUT & EFEKTIVITAS PENGECOH
-    // ------------------------------------------------------------------------
+    // SHEET 9: TINDAK LANJUT & EFEKTIVITAS PENGECOH (MENDUKUNG OPSI A s.d. E)
+    const hasOpsiE = soalList.some((item) => (item.opsi_analisis || []).some((o) => o.kode === 'E'));
+    const pengecohHeaders = hasOpsiE
+      ? ['No', 'Tipe', 'Kunci', 'Opsi A', 'Opsi B', 'Opsi C', 'Opsi D', 'Opsi E', 'Keputusan Tindak Lanjut']
+      : ['No', 'Tipe', 'Kunci', 'Opsi A', 'Opsi B', 'Opsi C', 'Opsi D', 'Keputusan Tindak Lanjut'];
+
     const pengecohRows = soalList.map((item) => {
       const opsiMap = {};
       (item.opsi_analisis || []).forEach((o) => {
         opsiMap[o.kode] = `${o.total_pilih} (${o.persentase}%) [${o.status}]`;
       });
-      return [
+      const baseRow = [
         item.nomor_soal,
         item.tipe_soal,
         item.kunci_jawaban,
         opsiMap['A'] || '-',
         opsiMap['B'] || '-',
         opsiMap['C'] || '-',
-        opsiMap['D'] || '-',
-        item.rekomendasi
+        opsiMap['D'] || '-'
       ];
+      if (hasOpsiE) baseRow.push(opsiMap['E'] || '-');
+      baseRow.push(item.rekomendasi);
+      return baseRow;
     });
+
+    const pengecohWidths = hasOpsiE
+      ? [6, 7, 10, 24, 24, 24, 24, 24, 25]
+      : [6, 7, 10, 26, 26, 26, 26, 25];
 
     const ws9 = buildStyledTableSheet(
       'REKOMENDASI TINDAK LANJUT & EFEKTIVITAS PENGECOH (DISTRACTOR)',
-      ['No', 'Tipe', 'Kunci', 'Opsi A', 'Opsi B', 'Opsi C', 'Opsi D', 'Keputusan Tindak Lanjut'],
+      pengecohHeaders,
       pengecohRows,
-      [6, 7, 10, 26, 26, 26, 26, 25],
+      pengecohWidths,
       'B45309',
       (rIdx, cIdx, val) => {
-        if (cIdx === 7) {
+        if (cIdx === pengecohHeaders.length - 1) {
           const str = String(val || '');
           if (str.startsWith('Pertahankan')) return makeBodyStyle(rIdx, 'center', 'DCFCE7', '166534', true);
           if (str.startsWith('Revisi')) return makeBodyStyle(rIdx, 'center', 'FEF3C7', '92400E', true);
@@ -986,14 +969,15 @@ const AnalisisSoal = () => {
   };
 
   // ==========================================================================
-  // CETAK LAPORAN / EXPORT PDF
+  // BUKA PRINT PREVIEW MODAL (PORTAL KE document.body -> BEBAS HALAMAN KOSONG)
   // ==========================================================================
-  const handlePrintPDF = () => {
+  const handleOpenPrintPreview = () => {
     if (!analysisData) {
       toast.error('Data analisis belum tersedia untuk dicetak.');
       return;
     }
-    window.print();
+    setPrintMode(activeTab === 'matriks' ? 'matriks' : 'butir');
+    setShowPrintPreview(true);
   };
 
   const stat = analysisData?.statistik_kelas;
@@ -1002,170 +986,181 @@ const AnalisisSoal = () => {
   const pctRevisi = Math.round(((stat?.ringkasan_kualitas?.revisi || 0) / totalSoalKualitas) * 100);
   const pctBuang = Math.max(0, 100 - pctPertahankan - pctRevisi);
 
-  return (
-    <div className="p-4 sm:p-6 bg-slate-50 min-h-screen print:bg-white print:p-0 print:min-h-0">
-      {/* ====================================================================
-          ATURAN CSS KHUSUS PRINT / EXPORT PDF (BERSIH, UTUH & TIDAK TERPOTONG)
-      ==================================================================== */}
-      <style>{`
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 12mm 10mm 14mm 10mm;
-          }
-          body {
-            background: #ffffff !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .print-table-analisis {
-            width: 100% !important;
-            table-layout: fixed !important;
-            border-collapse: collapse !important;
-            font-size: 8.5pt !important;
-          }
-          .print-table-analisis thead {
-            display: table-header-group !important;
-          }
-          .print-table-analisis th,
-          .print-table-analisis td {
-            border: 1px solid #cbd5e1 !important;
-            padding: 5px 4px !important;
-            word-wrap: break-word !important;
-            overflow-wrap: break-word !important;
-          }
-          .print-table-analisis th {
-            white-space: normal !important;
-            line-height: 1.2 !important;
-            font-size: 8pt !important;
-            vertical-align: middle !important;
-          }
-          .print-soal-snippet {
-            display: -webkit-box !important;
-            -webkit-line-clamp: 3 !important;
-            -webkit-box-orient: vertical !important;
-            overflow: hidden !important;
-            font-size: 8pt !important;
-            line-height: 1.25 !important;
-          }
-        }
-      `}</style>
+  // URL Logo Sekolah dengan fallback aman
+  const baseUrl = import.meta.env.VITE_API_URL || api.defaults.baseURL || '';
+  const logoUrl = settings?.logo_sekolah ? `${baseUrl}/uploads/logos/${settings.logo_sekolah}` : '';
 
-      {/* ====================================================================
-          KOP SURAT RESMI (HANYA MUNCUL SAAT PRINT / EXPORT PDF)
-      ==================================================================== */}
-      <div className="hidden print:block mb-4">
-        <div className="flex items-center justify-between border-b-4 border-double border-gray-800 pb-2.5">
-          {settings?.logo_sekolah ? (
-            <img
-              src={`${backendLogoUrl}${settings.logo_sekolah}`}
-              alt="Logo"
-              className="h-14 w-14 object-contain"
-            />
-          ) : (
-            <div className="w-14" />
-          )}
-          <div className="text-center flex-1 px-3">
-            <h1 className="text-base font-bold uppercase tracking-wide text-gray-900">
-              {settings?.nama_sekolah || 'SMP YAPI AL-HUSAENI'}
-            </h1>
-            <p className="text-[11px] text-gray-700 mt-0.5">
-              {settings?.alamat_sekolah || 'Laporan Evaluasi & Analisis Butir Soal Berbasis Komputer (CBT)'}
-            </p>
-            <h2 className="text-xs font-bold uppercase mt-1.5 underline">
-              LAPORAN ANALISIS BUTIR SOAL, VALIDITAS & RELIABILITAS UJIAN
-            </h2>
-          </div>
-          <div className="w-14" />
-        </div>
+  const tanggalCetakIndo = new Date().toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  });
 
-        {examInfo && (
-          <div className="grid grid-cols-2 gap-x-6 gap-y-1 text-[11px] mt-3 border border-gray-300 p-2.5 rounded bg-slate-50">
-            <div>
-              <span className="font-semibold">Mata Pelajaran:</span> {examInfo.nama_mapel || '-'}
-            </div>
-            <div>
-              <span className="font-semibold">Tahun Ajaran:</span> {examInfo.tahun_ajaran || '-'} ({examInfo.semester || '-'})
-            </div>
-            <div>
-              <span className="font-semibold">Jenis Ujian:</span> {examInfo.jenis_ujian || '-'}
-            </div>
-            <div>
-              <span className="font-semibold">Kelompok Kelas:</span> {getNamaKelasTerpilih()}
-            </div>
-            <div>
-              <span className="font-semibold">Guru Pengampu:</span> {examInfo.nama_guru || '-'}
-            </div>
-            <div>
-              <span className="font-semibold">KKM / Ketuntasan:</span> {stat?.kkm ?? 75} ({stat?.persentase_tuntas_kkm ?? 0}% Tuntas)
-            </div>
-          </div>
+  // Potong kolom soal per 25 nomor untuk Print Preview Matriks Landscape agar tidak meluber ke kanan
+  const soalChunks = useMemo(() => {
+    return chunkArray(analysisData?.butir_soal || [], 25);
+  }, [analysisData]);
+
+  // Komponen Kop Sekolah untuk Print Preview
+  const renderKopSurat = (subJudul) => (
+    <div className="flex items-center gap-4 border-b-2 border-slate-900 pb-3 mb-4">
+      {logoUrl && (
+        <img
+          src={logoUrl}
+          alt="Logo Sekolah"
+          className="w-14 h-14 object-contain shrink-0"
+          onError={(e) => { e.currentTarget.style.display = 'none'; }}
+        />
+      )}
+      <div className="flex-1 text-center">
+        <h2 className="text-base sm:text-lg font-extrabold uppercase tracking-wide text-slate-900">
+          {settings?.nama_sekolah || 'SMP YAPI AL-HUSAENI'}
+        </h2>
+        {settings?.alamat_sekolah && (
+          <p className="text-[11px] text-slate-600 mt-0.5">{settings.alamat_sekolah}</p>
+        )}
+        <p className="text-xs font-bold uppercase tracking-wider text-slate-800 mt-1">
+          {subJudul}
+        </p>
+      </div>
+    </div>
+  );
+
+  // Komponen Tanda Tangan Pengesahan untuk Print Preview
+  const renderTandaTangan = () => (
+    <div className="grid grid-cols-2 gap-8 mt-6 text-[11px] text-slate-800 break-inside-avoid">
+      <div className="text-center">
+        <p>Mengetahui,</p>
+        <p className="font-bold">Kepala Sekolah</p>
+        <div className="h-14" />
+        <p className="font-bold underline">
+          {settings?.kepala_sekolah_nama || '........................................'}
+        </p>
+        {settings?.kepala_sekolah_nip && (
+          <p className="text-slate-600">NIP. {settings.kepala_sekolah_nip}</p>
         )}
       </div>
+      <div className="text-center">
+        <p>Ciparay, {tanggalCetakIndo}</p>
+        <p className="font-bold">Guru Mata Pelajaran</p>
+        <div className="h-14" />
+        <p className="font-bold underline">
+          {examInfo?.nama_guru || '........................................'}
+        </p>
+      </div>
+    </div>
+  );
 
+  return (
+    <div className="w-full font-sans text-slate-800">
       {/* ====================================================================
-          HEADER & TOMBOL AKSI (LAYAR WEB — SEJAJAR 1 BARIS RAPI)
+          HEADER & KARTU STATUS AKTIF (TERKUNCI DARI PENGATURAN)
       ==================================================================== */}
-      <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 mb-6 print:hidden">
+      <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4 mb-5">
         <div className="flex items-start gap-3 min-w-0">
           {paramExamId && (
             <button
+              type="button"
               onClick={() => navigate('/hasil/ujian')}
-              className="mt-1 p-2 shrink-0 bg-white border border-gray-200 rounded-xl text-gray-600 hover:bg-gray-100 transition"
+              className="mt-1 p-2 shrink-0 bg-white border border-slate-200 rounded-xl text-slate-600 hover:bg-slate-100 transition shadow-xs"
               title="Kembali ke Daftar Hasil Ujian"
             >
               <ArrowLeft size={18} />
             </button>
           )}
           <div className="min-w-0">
-            <h1 className="text-2xl font-bold text-gray-800 flex items-center gap-2">
-              <BarChart3 className="text-blue-600 shrink-0" size={26} />
-              <span>Analisis Butir Soal</span>
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 flex items-center gap-2">
+              <BarChart3 className="text-indigo-700 shrink-0" size={24} />
+              <span>Analisis Butir Soal &amp; Kualitas Tes</span>
             </h1>
-            <p className="text-xs sm:text-sm text-gray-500 mt-0.5">
-              Evaluasi Tingkat Kesukaran (P), Daya Pembeda (D), Validitas (r_pbi), Matriks Siswa & Reliabilitas (KR-20).
+            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+              Evaluasi Tingkat Kesukaran (P), Daya Pembeda (D), Validitas (r_pbi), Matriks Siswa &amp; Reliabilitas (KR-20)
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
-          <button
-            onClick={() => setShowGuide((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-medium whitespace-nowrap transition ${
-              showGuide
-                ? 'bg-amber-50 border-amber-300 text-amber-800'
-                : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
-            }`}
-          >
-            <HelpCircle size={16} className="text-amber-600 shrink-0" />
-            <span>Panduan & Rumus</span>
-          </button>
+        {/* Kartu Tahun Ajaran & Jenis Ujian Aktif (Terkunci Sama Persis dengan Halaman Lain) */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full xl:w-auto">
+          <div className="flex items-center gap-3 bg-white border border-slate-200 px-4 py-2 rounded-xl shadow-sm shrink-0">
+            <div className="bg-indigo-100 p-2 rounded-lg text-indigo-600">
+              <Calendar size={20} />
+            </div>
+            <div className="flex flex-col">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                TAHUN AJARAN AKTIF
+              </span>
+              <span className="text-sm font-bold text-indigo-900">
+                {examInfo?.tahun_ajaran && paramExamId
+                  ? `${examInfo.tahun_ajaran}${examInfo.semester ? ` (Semester ${examInfo.semester})` : ''}`
+                  : academicYearText}
+              </span>
+            </div>
+          </div>
 
+          <div className="flex items-center gap-3 bg-white border border-slate-200 px-4 py-2 rounded-xl shadow-sm shrink-0">
+            <div className="bg-emerald-100 p-2 rounded-lg text-emerald-700">
+              <ClipboardCheck size={20} />
+            </div>
+            <div className="flex flex-col">
+              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
+                JENIS UJIAN AKTIF
+              </span>
+              <span className="text-sm font-bold text-emerald-800">
+                {examInfo?.jenis_ujian && paramExamId
+                  ? normalizeBaseExamType(examInfo.jenis_ujian)
+                  : tipeUjianBadge}
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* ====================================================================
+          BARIS AKSI: PANDUAN RUMUS, HITUNG ULANG, EXPORT EXCEL & PRINT PREVIEW
+      ==================================================================== */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 mb-5">
+        <button
+          type="button"
+          onClick={() => setShowGuide((prev) => !prev)}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border text-xs font-bold transition shadow-xs ${
+            showGuide
+              ? 'bg-amber-100 border-amber-300 text-amber-900'
+              : 'bg-amber-50/80 border-amber-200 text-amber-800 hover:bg-amber-100'
+          }`}
+        >
+          <HelpCircle size={15} className="text-amber-600 shrink-0" />
+          <span>{showGuide ? 'Sembunyikan Panduan & Rumus' : 'Panduan Rumus & Interpretasi'}</span>
+        </button>
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={handleRecalculate}
             disabled={!selectedExamId || isRecalculating || isLoadingAnalysis}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 disabled:opacity-50 transition text-xs sm:text-sm font-medium shadow-sm whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-900 hover:bg-indigo-800 disabled:opacity-50 text-white rounded-xl transition text-xs font-bold shadow-sm whitespace-nowrap"
           >
             <RefreshCw size={15} className={`shrink-0 ${isRecalculating ? 'animate-spin' : ''}`} />
             <span>{isRecalculating ? 'Menghitung...' : 'Hitung Ulang'}</span>
           </button>
 
           <button
+            type="button"
             onClick={handleExportExcel}
             disabled={!analysisData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 disabled:opacity-50 transition text-xs sm:text-sm font-medium shadow-sm whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl transition text-xs font-bold shadow-sm whitespace-nowrap"
           >
             <FileSpreadsheet size={15} className="shrink-0" />
-            <span>Excel (.xlsx)</span>
+            <span>Export Excel (9 Sheet)</span>
           </button>
 
           <button
-            onClick={handlePrintPDF}
+            type="button"
+            onClick={handleOpenPrintPreview}
             disabled={!analysisData}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-rose-600 text-white rounded-xl hover:bg-rose-700 disabled:opacity-50 transition text-xs sm:text-sm font-medium shadow-sm whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-900 border border-indigo-200 rounded-xl transition text-xs font-bold shadow-xs whitespace-nowrap"
           >
             <Printer size={15} className="shrink-0" />
-            <span>Cetak PDF</span>
+            <span>Print Preview</span>
           </button>
         </div>
       </div>
@@ -1174,18 +1169,19 @@ const AnalisisSoal = () => {
           PANEL PANDUAN INTERPRETASI & RUMUS ANALISIS BUTIR SOAL UNTUK GURU
       ==================================================================== */}
       {showGuide && (
-        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 sm:p-5 mb-6 text-xs text-gray-700 shadow-sm print:hidden">
+        <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 sm:p-5 mb-5 text-xs text-slate-700 shadow-sm">
           <div className="flex items-center justify-between mb-3.5 pb-2.5 border-b border-amber-200">
             <div>
               <h3 className="font-bold text-sm text-amber-950 flex items-center gap-2">
                 <HelpCircle size={18} className="text-amber-600 shrink-0" />
-                Panduan Rumus, Keterangan Simbol & Interpretasi Analisis Butir Soal untuk Guru
+                Panduan Rumus, Keterangan Simbol &amp; Interpretasi Analisis Butir Soal
               </h3>
               <p className="text-[11px] text-amber-800 mt-0.5">
-                Gunakan acuan formula psikometri berikut untuk membaca asal angka perhitungan dan menentukan tindak lanjut perbaikan soal.
+                Acuan formula psikometri untuk membaca hasil perhitungan dan menentukan tindak lanjut perbaikan soal.
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setShowGuide(false)}
               className="p-1.5 text-amber-700 hover:bg-amber-100 rounded-lg shrink-0"
               title="Tutup Panduan"
@@ -1195,104 +1191,98 @@ const AnalisisSoal = () => {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-            {/* 1. Tingkat Kesukaran */}
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
                 <div className="font-bold text-blue-800 text-xs mb-1.5">1. Tingkat Kesukaran (P)</div>
                 <div className="bg-blue-50/80 border border-blue-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-blue-950 mb-2">
-                  <div>PG & BS: <b>P = B / N</b></div>
+                  <div>PG &amp; BS: <b>P = B / N</b></div>
                   <div>Menjodohkan: <b>P = ΣSi / (N × Bobot)</b></div>
                 </div>
-                <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
+                <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
                   <b>Keterangan:</b> <b>B</b> = jml siswa benar, <b>N</b> = total peserta ujian, <b>ΣSi</b> = total skor diperoleh siswa.
                 </p>
               </div>
-              <ul className="pt-2 border-t border-gray-100 space-y-0.5 text-[11px] text-gray-700">
+              <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
                 <li>• <b>&lt; 0,30 (Sukar):</b> Terlalu sulit, cek kejelasan soal.</li>
                 <li>• <b>0,30 – 0,70 (Sedang):</b> Proporsi soal ideal.</li>
                 <li>• <b>&gt; 0,70 (Mudah):</b> Mayoritas siswa menjawab benar.</li>
               </ul>
             </div>
 
-            {/* 2. Daya Pembeda */}
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
                 <div className="font-bold text-emerald-800 text-xs mb-1.5">2. Daya Pembeda (D)</div>
                 <div className="bg-emerald-50/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-emerald-950 mb-2">
                   <div><b>D = PA - PB = (BA / nA) - (BB / nB)</b></div>
-                  <div className="text-[10px] text-emerald-800">nA = nB = 27% × N (Kelompok Atas & Bawah)</div>
+                  <div className="text-[10px] text-emerald-800">nA = nB = 27% × N (Kelompok Atas &amp; Bawah)</div>
                 </div>
-                <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
+                <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
                   <b>Keterangan:</b> <b>BA</b> = benar kelompok atas (27% nilai tertinggi), <b>BB</b> = benar kelompok bawah (27% terendah).
                 </p>
               </div>
-              <ul className="pt-2 border-t border-gray-100 space-y-0.5 text-[11px] text-gray-700">
+              <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
                 <li>• <b>≥ 0,40:</b> Sangat Baik | <b>0,30 – 0,39:</b> Baik</li>
                 <li>• <b>0,20 – 0,29:</b> Cukup (dapat dipakai/revisi ringan)</li>
                 <li>• <b>0,01 – 0,19:</b> Jelek | <b>≤ 0:</b> Revisi Total</li>
               </ul>
             </div>
 
-            {/* 3. Validitas Butir */}
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
                 <div className="font-bold text-purple-800 text-xs mb-1.5">3. Validitas Butir (Point-Biserial)</div>
                 <div className="bg-purple-50/80 border border-purple-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-purple-950 mb-2">
                   <b>r_pbi = [ (Mp - Mt) / St ] × √(p / q)</b>
                 </div>
-                <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
+                <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
                   <b>Keterangan:</b> <b>Mp</b> = rata-rata nilai siswa yang benar pada soal ini, <b>Mt</b> = rata-rata nilai kelas, <b>St</b> = standar deviasi total, <b>p</b> = B/N, <b>q</b> = 1 - p.
                 </p>
               </div>
-              <ul className="pt-2 border-t border-gray-100 space-y-0.5 text-[11px] text-gray-700">
+              <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
                 <li>• <b>r_pbi ≥ 0,30 (Valid):</b> Butir sejalan dengan skor total tes.</li>
                 <li>• <b>r_pbi &lt; 0,30 (Tidak Valid):</b> Korelasi rendah, cek kunci/materi.</li>
               </ul>
             </div>
 
-            {/* 4. Reliabilitas KR-20 */}
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
                 <div className="font-bold text-slate-800 text-xs mb-1.5">4. Reliabilitas Tes (KR-20)</div>
                 <div className="bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-slate-900 mb-2">
                   <b>r11 = [ k / (k - 1) ] × [ 1 - ( Σ(p × q) / S²t ) ]</b>
                 </div>
-                <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
+                <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
                   <b>Keterangan:</b> <b>k</b> = jumlah total soal, <b>p × q</b> = varians tiap butir soal, <b>S²t</b> = varians total skor ujian seluruh peserta.
                 </p>
               </div>
-              <ul className="pt-2 border-t border-gray-100 space-y-0.5 text-[11px] text-gray-700">
+              <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
                 <li>• <b>≥ 0,80:</b> Sangat Tinggi | <b>0,60 – 0,79:</b> Tinggi</li>
                 <li>• <b>0,40 – 0,59:</b> Sedang | <b>&lt; 0,40:</b> Rendah</li>
               </ul>
             </div>
 
-            {/* 5. Efektivitas Pengecoh */}
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
                 <div className="font-bold text-teal-800 text-xs mb-1.5">5. Efektivitas Pengecoh (Distractor)</div>
                 <div className="bg-teal-50/80 border border-teal-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-teal-950 mb-2">
                   <b>Persentase Opsi = ( Jo / N ) × 100%</b>
                 </div>
-                <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
-                  <b>Keterangan:</b> <b>Jo</b> = jumlah peserta yang memilih opsi jawaban tersebut (A/B/C/D), <b>N</b> = total peserta.
+                <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
+                  <b>Keterangan:</b> <b>Jo</b> = jumlah peserta yang memilih opsi jawaban tersebut (A/B/C/D/E), <b>N</b> = total peserta.
                 </p>
               </div>
-              <ul className="pt-2 border-t border-gray-100 space-y-0.5 text-[11px] text-gray-700">
+              <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
                 <li>• <b>Berfungsi:</b> Dipilih <b>≥ 5%</b> siswa &amp; pemilih Kelompok Bawah &gt; Atas.</li>
                 <li>• <b>Kurang Berfungsi:</b> Dipilih <b>&lt; 5%</b> siswa (terlalu mudah ditebak).</li>
               </ul>
             </div>
 
-            {/* 6. Keputusan Tindak Lanjut */}
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
                 <div className="font-bold text-rose-800 text-xs mb-1.5">6. Aturan Keputusan Tindak Lanjut</div>
-                <p className="text-[11px] text-gray-600 leading-relaxed mb-2">
+                <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
                   Sistem menggabungkan hasil <b>Daya Pembeda (D)</b> dan <b>Validitas (r_pbi)</b> untuk memberikan rekomendasi otomatis:
                 </p>
               </div>
-              <ul className="pt-2 border-t border-gray-100 space-y-1 text-[11px] text-gray-700">
+              <ul className="pt-2 border-t border-slate-100 space-y-1 text-[11px] text-slate-700">
                 <li>• <b className="text-emerald-700">Pertahankan (Bank Soal):</b> Jika <b>D ≥ 0,20</b> dan <b>r_pbi ≥ 0,30</b>.</li>
                 <li>• <b className="text-amber-700">Revisi Soal / Pengecoh:</b> Jika <b>r_pbi &lt; 0,30</b> atau <b>D &lt; 0,20</b> (namun D &gt; 0 dan r_pbi ≥ 0,15).</li>
                 <li>• <b className="text-rose-700">Buang / Ganti Soal:</b> Jika <b>D ≤ 0</b> atau <b>r_pbi &lt; 0,15</b>.</li>
@@ -1303,121 +1293,79 @@ const AnalisisSoal = () => {
       )}
 
       {/* ====================================================================
-          FILTER BERTINGKAT (TAHUN AJARAN -> TIPE UJIAN -> TINGKAT -> MAPEL -> KELAS)
+          FILTER JADWAL UJIAN & SAMPEL ROMBEL (KHUSUS PERIODE AKTIF)
       ==================================================================== */}
-      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-gray-100 shadow-sm mb-6 print:hidden">
-        <div className="flex items-center justify-between mb-3">
-          <span className="text-xs font-bold text-gray-600 uppercase tracking-wider flex items-center gap-1.5">
-            <Filter size={14} className="text-blue-600" />
-            Filter Jadwal & Sampel Analisis
-          </span>
-          <button
-            onClick={handleResetFilters}
-            className="inline-flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-800 transition"
-            title="Kembalikan ke Tahun Ajaran & Tipe Ujian Aktif"
-          >
-            <RotateCcw size={13} /> Reset ke Pengaturan Aktif
-          </button>
-        </div>
+      <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm mb-5">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5">
+          {!paramExamId && (
+            <div className="md:col-span-2">
+              <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+                Tingkat
+              </label>
+              <select
+                value={filterTingkat}
+                onChange={(e) => setFilterTingkat(e.target.value)}
+                disabled={isLoadingExams}
+                className="w-full border border-slate-300 rounded-xl px-3 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50 cursor-pointer"
+              >
+                <option value="Semua">Semua Tingkat</option>
+                <option value="7">Tingkat 7</option>
+                <option value="8">Tingkat 8</option>
+                <option value="9">Tingkat 9</option>
+              </select>
+            </div>
+          )}
 
-        {/* Baris Filter 1: Tahun Ajaran, Tipe Ujian, Tingkat Kelas */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
-          <div>
-            <label className="block text-[11px] font-semibold text-gray-500 mb-1">Tahun Ajaran</label>
-            <select
-              value={filterTahunAjaran}
-              onChange={(e) => setFilterTahunAjaran(e.target.value)}
-              disabled={isLoadingExams}
-              className="w-full border border-gray-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50"
-            >
-              <option value="">Semua Tahun Ajaran</option>
-              {uniqueTahunAjaran.map((ta) => (
-                <option key={ta} value={ta}>
-                  {ta}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-gray-500 mb-1">Tipe / Jenis Ujian</label>
-            <select
-              value={filterTipeUjian}
-              onChange={(e) => setFilterTipeUjian(e.target.value)}
-              disabled={isLoadingExams}
-              className="w-full border border-gray-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50"
-            >
-              <option value="">Semua Tipe Ujian</option>
-              {uniqueTipeUjian.map((tipe) => (
-                <option key={tipe} value={tipe}>
-                  {tipe}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-gray-500 mb-1">Tingkat Kelas</label>
-            <select
-              value={filterTingkat}
-              onChange={(e) => setFilterTingkat(e.target.value)}
-              disabled={isLoadingExams}
-              className="w-full border border-gray-200 rounded-xl px-3 py-2 text-xs sm:text-sm font-medium text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50"
-            >
-              <option value="">Semua Tingkat (7, 8, 9)</option>
-              <option value="7">Kelas 7</option>
-              <option value="8">Kelas 8</option>
-              <option value="9">Kelas 9</option>
-            </select>
-          </div>
-        </div>
-
-        {/* Baris Filter 2: Mata Pelajaran / Jadwal Ujian & Sampel Kelas */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-gray-100">
-          <div className="md:col-span-7">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-1">
-              Mata Pelajaran / Jadwal Ujian ({filteredExamOptions.length} tersedia)
+          <div className={paramExamId ? 'md:col-span-7' : 'md:col-span-6'}>
+            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
+              Mata Pelajaran / Jadwal Ujian ({rawTipeUjian || tipeUjianBadge})
             </label>
-            <select
-              value={selectedExamId}
-              onChange={(e) => {
-                setSelectedExamId(e.target.value);
-                setSelectedClassId('0');
-              }}
-              disabled={isLoadingExams || filteredExamOptions.length === 0}
-              className="w-full border border-blue-200 rounded-xl px-3.5 py-2.5 text-sm font-semibold text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none bg-blue-50/40"
-            >
-              {isLoadingExams ? (
-                <option value="">Memuat daftar ujian...</option>
-              ) : filteredExamOptions.length === 0 ? (
-                <option value="">Tidak ada ujian pada filter ini</option>
-              ) : (
-                filteredExamOptions.map((ex) => (
-                  <option key={ex.id} value={ex.id}>
-                    {ex.judul} — {ex.guru || 'Guru'} ({ex.selesai || 0}/{ex.total_peserta || 0} Selesai)
-                  </option>
-                ))
-              )}
-            </select>
+            <div className="relative">
+              <BookOpen size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-indigo-600 pointer-events-none" />
+              <select
+                value={selectedExamId}
+                onChange={(e) => {
+                  setSelectedExamId(e.target.value);
+                  setSelectedClassId('0');
+                }}
+                disabled={isLoadingExams || filteredExamOptions.length === 0}
+                className="w-full pl-10 pr-4 py-2.5 bg-indigo-50/50 border border-indigo-200 rounded-xl text-xs sm:text-sm font-bold text-indigo-950 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
+              >
+                {isLoadingExams ? (
+                  <option value="">Memuat daftar jadwal ujian...</option>
+                ) : filteredExamOptions.length === 0 ? (
+                  <option value="">Tidak ada jadwal ujian pada periode ini</option>
+                ) : (
+                  filteredExamOptions.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.mapel || ex.judul} — Guru: {ex.guru || '-'} ({ex.selesai || 0}/{ex.total_peserta || 0} Selesai)
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
           </div>
 
-          <div className="md:col-span-5">
-            <label className="block text-[11px] font-semibold text-gray-500 mb-1">
+          <div className={paramExamId ? 'md:col-span-5' : 'md:col-span-4'}>
+            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wider mb-1.5">
               Sampel Rombel / Kelas Analisis
             </label>
-            <select
-              value={selectedClassId}
-              onChange={(e) => setSelectedClassId(e.target.value)}
-              disabled={!selectedExamId || isLoadingAnalysis}
-              className="w-full border border-gray-200 rounded-xl px-3.5 py-2.5 text-sm font-medium text-gray-800 focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50"
-            >
-              <option value="0">Semua Kelas Peserta (Direkomendasikan untuk Validitas)</option>
-              {daftarKelas.map((kls) => (
-                <option key={kls.id} value={kls.id}>
-                  Kelas {kls.nama_kelas} ({kls.jumlah_selesai || 0} Siswa Selesai)
-                </option>
-              ))}
-            </select>
+            <div className="relative">
+              <Layers size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
+              <select
+                value={selectedClassId}
+                onChange={(e) => setSelectedClassId(e.target.value)}
+                disabled={!selectedExamId || isLoadingAnalysis}
+                className="w-full pl-10 pr-4 py-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-none cursor-pointer"
+              >
+                <option value="0">Semua Kelas Peserta (Direkomendasikan)</option>
+                {daftarKelas.map((kls) => (
+                  <option key={kls.id} value={kls.id}>
+                    Kelas {kls.nama_kelas} ({kls.jumlah_selesai || 0} Siswa Selesai)
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
       </div>
@@ -1426,16 +1374,18 @@ const AnalisisSoal = () => {
           KONDISI LOADING / KOSONG
       ==================================================================== */}
       {isLoadingAnalysis ? (
-        <div className="bg-white rounded-2xl border border-gray-100 p-12 flex flex-col items-center justify-center text-blue-600">
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center text-indigo-600 shadow-sm">
           <Loader2 className="animate-spin mb-3" size={38} />
-          <p className="text-sm font-medium text-gray-600">Menghitung statistik butir soal, matriks siswa & reliabilitas...</p>
+          <p className="text-sm font-semibold text-slate-600">
+            Menghitung statistik butir soal, matriks siswa &amp; reliabilitas...
+          </p>
         </div>
       ) : !analysisData ? (
-        <div className="bg-white rounded-2xl border border-gray-100 p-12 text-center flex flex-col items-center">
+        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center flex flex-col items-center shadow-sm">
           <AlertCircle className="text-amber-500 mb-3" size={40} />
-          <h3 className="text-lg font-bold text-gray-800">Data Analisis Belum Tersedia</h3>
-          <p className="text-sm text-gray-500 max-w-md mt-1">
-            {emptyMessage || 'Pilih ujian yang sudah memiliki siswa berstatus Selesai untuk melihat analisis butir soal.'}
+          <h3 className="text-lg font-bold text-slate-800">Data Analisis Belum Tersedia</h3>
+          <p className="text-sm text-slate-500 max-w-md mt-1">
+            {emptyMessage || 'Pilih jadwal ujian yang sudah memiliki peserta berstatus Selesai untuk melihat analisis butir soal.'}
           </p>
         </div>
       ) : (
@@ -1443,71 +1393,66 @@ const AnalisisSoal = () => {
           {/* ================================================================
               5 KARTU RINGKASAN STATISTIK UJIAN & KKM
           ================================================================ */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 mb-6 print:grid-cols-5 print:gap-2 print:mb-3">
-            {/* Card 1: Total Sampel */}
-            <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm print:border-gray-300 print:p-2 print:rounded">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 mb-5">
+            <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-semibold text-gray-500 uppercase">Sampel Peserta (N)</span>
-                <div className="p-1.5 bg-blue-50 text-blue-600 rounded-lg print:hidden">
+                <span className="text-[11px] font-bold text-slate-500 uppercase">Sampel Peserta (N)</span>
+                <div className="p-1.5 bg-indigo-50 text-indigo-600 rounded-lg">
                   <Users size={16} />
                 </div>
               </div>
-              <div className="text-xl font-bold text-gray-800 print:text-sm">{stat.total_siswa} Siswa</div>
-              <p className="text-[11px] text-gray-500 mt-1 print:text-[9px]">
+              <div className="text-xl font-extrabold text-slate-800">{stat.total_siswa} Siswa</div>
+              <p className="text-[11px] text-slate-500 mt-1">
                 Kel. Atas/Bawah (27%): <b>{stat.jumlah_kelompok_27}</b>
               </p>
             </div>
 
-            {/* Card 2: Ketuntasan KKM */}
-            <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm print:border-gray-300 print:p-2 print:rounded">
+            <div className="bg-white p-4 rounded-2xl border border-teal-200 shadow-sm">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-semibold text-gray-500 uppercase">Ketuntasan (KKM {stat.kkm ?? 75})</span>
-                <div className="p-1.5 bg-teal-50 text-teal-600 rounded-lg print:hidden">
+                <span className="text-[11px] font-bold text-teal-700 uppercase">Ketuntasan (KKM {stat.kkm ?? 75})</span>
+                <div className="p-1.5 bg-teal-50 text-teal-600 rounded-lg">
                   <Target size={16} />
                 </div>
               </div>
-              <div className="text-xl font-bold text-teal-700 print:text-sm">{stat.persentase_tuntas_kkm ?? 0}%</div>
-              <p className="text-[11px] text-gray-500 mt-1 print:text-[9px]">
+              <div className="text-xl font-extrabold text-teal-700">{stat.persentase_tuntas_kkm ?? 0}%</div>
+              <p className="text-[11px] text-slate-500 mt-1">
                 <b>{stat.jumlah_tuntas_kkm ?? 0}</b> dari {stat.total_siswa} siswa tuntas
               </p>
             </div>
 
-            {/* Card 3: Rata-rata Kelas */}
-            <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm print:border-gray-300 print:p-2 print:rounded">
+            <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-sm">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-semibold text-gray-500 uppercase">Rata-Rata (Mean)</span>
-                <div className="p-1.5 bg-emerald-50 text-emerald-600 rounded-lg print:hidden">
+                <span className="text-[11px] font-bold text-emerald-700 uppercase">Rata-Rata (Mean)</span>
+                <div className="p-1.5 bg-emerald-50 text-emerald-600 rounded-lg">
                   <Award size={16} />
                 </div>
               </div>
-              <div className="text-xl font-bold text-gray-800 print:text-sm">{stat.rata_rata_nilai}</div>
-              <p className="text-[11px] text-gray-500 mt-1 print:text-[9px]">
+              <div className="text-xl font-extrabold text-slate-800">{stat.rata_rata_nilai}</div>
+              <p className="text-[11px] text-slate-500 mt-1">
                 Min: <b>{stat.nilai_terendah ?? '-'}</b> | Max: <b>{stat.nilai_tertinggi ?? '-'}</b>
               </p>
             </div>
 
-            {/* Card 4: Standar Deviasi */}
-            <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm print:border-gray-300 print:p-2 print:rounded">
+            <div className="bg-white p-4 rounded-2xl border border-amber-200 shadow-sm">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-semibold text-gray-500 uppercase">Standar Deviasi</span>
-                <div className="p-1.5 bg-amber-50 text-amber-600 rounded-lg print:hidden">
+                <span className="text-[11px] font-bold text-amber-700 uppercase">Standar Deviasi</span>
+                <div className="p-1.5 bg-amber-50 text-amber-600 rounded-lg">
                   <Activity size={16} />
                 </div>
               </div>
-              <div className="text-xl font-bold text-gray-800 print:text-sm">{stat.standar_deviasi}</div>
-              <p className="text-[11px] text-gray-500 mt-1 print:text-[9px]">Sebaran variasi nilai tes</p>
+              <div className="text-xl font-extrabold text-slate-800">{stat.standar_deviasi}</div>
+              <p className="text-[11px] text-slate-500 mt-1">Sebaran variasi nilai tes</p>
             </div>
 
-            {/* Card 5: Reliabilitas KR-20 */}
-            <div className="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm print:border-gray-300 print:p-2 print:rounded">
+            <div className="bg-white p-4 rounded-2xl border border-purple-200 shadow-sm">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-semibold text-gray-500 uppercase">Reliabilitas (KR-20)</span>
-                <div className="p-1.5 bg-purple-50 text-purple-600 rounded-lg print:hidden">
+                <span className="text-[11px] font-bold text-purple-700 uppercase">Reliabilitas (KR-20)</span>
+                <div className="p-1.5 bg-purple-50 text-purple-600 rounded-lg">
                   <ShieldCheck size={16} />
                 </div>
               </div>
-              <div className="text-xl font-bold text-gray-800 print:text-sm">{stat.reliabilitas_ujian?.kr_20}</div>
-              <p className="text-[11px] font-semibold text-purple-700 mt-1 truncate print:text-[9px]">
+              <div className="text-xl font-extrabold text-slate-800">{stat.reliabilitas_ujian?.kr_20}</div>
+              <p className="text-[11px] font-bold text-purple-700 mt-1 truncate">
                 {stat.reliabilitas_ujian?.kategori}
               </p>
             </div>
@@ -1516,377 +1461,401 @@ const AnalisisSoal = () => {
           {/* ================================================================
               TAB SWITCHER UTAMA: ANALISIS BUTIR SOAL VS MATRIKS JAWABAN SISWA
           ================================================================ */}
-          <div className="flex flex-wrap items-center gap-2 mb-4 print:hidden">
+          <div className="grid grid-cols-1 sm:inline-flex gap-2 bg-white p-1.5 rounded-2xl border border-slate-200 shadow-sm mb-5 w-full sm:w-auto">
             <button
+              type="button"
               onClick={() => setActiveTab('butir')}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition shadow-sm ${
+              className={`flex items-center justify-center sm:justify-start gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all ${
                 activeTab === 'butir'
-                  ? 'bg-blue-600 text-white'
-                  : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
+                  ? 'bg-indigo-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <ListChecks size={17} />
-              <span>Analisis Butir Soal & Pengecoh ({stat.ringkasan_kualitas?.total_soal})</span>
+              <ListChecks size={16} className="shrink-0" />
+              <span>Analisis Butir Soal &amp; Pengecoh ({stat.ringkasan_kualitas?.total_soal})</span>
             </button>
 
             <button
+              type="button"
               onClick={() => setActiveTab('matriks')}
-              className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition shadow-sm ${
+              className={`flex items-center justify-center sm:justify-start gap-2 px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all ${
                 activeTab === 'matriks'
-                  ? 'bg-teal-600 text-white'
-                  : 'bg-white text-gray-600 border border-gray-200 hover:bg-gray-50'
+                  ? 'bg-indigo-900 text-white shadow-sm'
+                  : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              <Table2 size={17} />
-              <span>Matriks Skor & Jawaban Siswa ({stat.total_siswa} Peserta)</span>
+              <Table2 size={16} className="shrink-0" />
+              <span>Matriks Skor &amp; Jawaban Siswa ({stat.total_siswa} Peserta)</span>
             </button>
           </div>
 
           {/* ================================================================
-              KONTEN TAB 1: ANALISIS BUTIR SOAL & PENGECOH (JUGA TAMPIL SAAT PRINT)
+              KONTEN TAB 1: ANALISIS BUTIR SOAL & PENGECOH
           ================================================================ */}
-          <div className={activeTab === 'butir' ? 'block' : 'hidden print:block'}>
-            {/* Visualisasi Kualitas & Filter Tabel Soal */}
-            <div className="bg-white p-4 sm:p-5 rounded-2xl border border-gray-100 shadow-sm mb-4 space-y-4 print:border-gray-300 print:p-2.5 print:mb-3 print:rounded">
-              <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
-                <div className="w-full lg:w-1/2">
-                  <div className="flex justify-between text-xs font-semibold mb-1.5 print:text-[10px]">
-                    <span className="text-gray-700 flex items-center gap-1.5">
-                      <BookOpen size={15} className="text-blue-600 print:hidden" />
-                      Kualitas {stat.ringkasan_kualitas?.total_soal} Butir Soal:
-                    </span>
-                    <span className="text-gray-500">
-                      Layak {pctPertahankan}% • Revisi {pctRevisi}% • Ganti {pctBuang}%
-                    </span>
+          {activeTab === 'butir' && (
+            <div>
+              {/* Visualisasi Kualitas & Filter Tabel Soal */}
+              <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-sm mb-4 space-y-4">
+                <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-4">
+                  <div className="w-full lg:w-1/2">
+                    <div className="flex justify-between text-xs font-bold mb-1.5">
+                      <span className="text-slate-700 flex items-center gap-1.5">
+                        <BookOpen size={15} className="text-indigo-600" />
+                        Kualitas {stat.ringkasan_kualitas?.total_soal} Butir Soal:
+                      </span>
+                      <span className="text-slate-500">
+                        Layak {pctPertahankan}% • Revisi {pctRevisi}% • Ganti {pctBuang}%
+                      </span>
+                    </div>
+                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden flex">
+                      <div style={{ width: `${pctPertahankan}%` }} className="bg-emerald-500" />
+                      <div style={{ width: `${pctRevisi}%` }} className="bg-amber-400" />
+                      <div style={{ width: `${pctBuang}%` }} className="bg-rose-500" />
+                    </div>
                   </div>
-                  <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden flex print:h-2">
-                    <div style={{ width: `${pctPertahankan}%` }} className="bg-emerald-500" />
-                    <div style={{ width: `${pctRevisi}%` }} className="bg-amber-400" />
-                    <div style={{ width: `${pctBuang}%` }} className="bg-rose-500" />
+
+                  <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">
+                      Valid: {stat.ringkasan_kualitas?.valid}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 font-bold border border-rose-200">
+                      Tidak Valid: {stat.ringkasan_kualitas?.tidak_valid}
+                    </span>
+                    <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 font-semibold">
+                      Sukar: {stat.ringkasan_kualitas?.sukar} | Sedang: {stat.ringkasan_kualitas?.sedang} | Mudah: {stat.ringkasan_kualitas?.mudah}
+                    </span>
                   </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2 text-xs print:text-[10px]">
-                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-semibold border border-emerald-200">
-                    Valid: {stat.ringkasan_kualitas?.valid}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 font-semibold border border-rose-200">
-                    Tidak Valid: {stat.ringkasan_kualitas?.tidak_valid}
-                  </span>
-                  <span className="px-2.5 py-1 rounded-full bg-slate-100 text-gray-700 font-medium">
-                    Sukar: {stat.ringkasan_kualitas?.sukar} | Sedang: {stat.ringkasan_kualitas?.sedang} | Mudah: {stat.ringkasan_kualitas?.mudah}
-                  </span>
+                {/* Filter Status & Pencarian Soal */}
+                <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 pt-3 border-t border-slate-100">
+                  <div className="flex flex-wrap bg-slate-100 p-1 rounded-xl text-xs font-semibold gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setFilterStatus('ALL')}
+                      className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'ALL' ? 'bg-white text-indigo-900 shadow-xs font-bold' : 'text-slate-600'}`}
+                    >
+                      Semua ({stat.ringkasan_kualitas?.total_soal})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterStatus('PERTAHANKAN')}
+                      className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'PERTAHANKAN' ? 'bg-white text-emerald-700 shadow-xs font-bold' : 'text-slate-600'}`}
+                    >
+                      Layak ({stat.ringkasan_kualitas?.pertahankan ?? stat.ringkasan_kualitas?.valid})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterStatus('REVISI')}
+                      className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'REVISI' ? 'bg-white text-amber-700 shadow-xs font-bold' : 'text-slate-600'}`}
+                    >
+                      Revisi ({stat.ringkasan_kualitas?.revisi ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterStatus('BUANG')}
+                      className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'BUANG' ? 'bg-white text-rose-700 shadow-xs font-bold' : 'text-slate-600'}`}
+                    >
+                      Ganti ({stat.ringkasan_kualitas?.buang ?? 0})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilterStatus('SUKAR')}
+                      className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'SUKAR' ? 'bg-white text-purple-700 shadow-xs font-bold' : 'text-slate-600'}`}
+                    >
+                      Sukar ({stat.ringkasan_kualitas?.sukar})
+                    </button>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="relative flex-1 sm:w-52">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
+                      <input
+                        type="text"
+                        placeholder="Cari nomor / teks soal..."
+                        value={searchSoal}
+                        onChange={(e) => setSearchSoal(e.target.value)}
+                        className="w-full pl-8 pr-3 py-1.5 border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleAllRows(Object.keys(expandedRows).length === 0)}
+                      className="px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                    >
+                      {Object.keys(expandedRows).length === 0 ? 'Buka Semua Pengecoh' : 'Tutup Pengecoh'}
+                    </button>
+                  </div>
                 </div>
               </div>
 
-              {/* Filter Status & Pencarian Soal */}
-              <div className="flex flex-col md:flex-row justify-between items-stretch md:items-center gap-3 pt-3 border-t border-gray-100 print:hidden">
-                <div className="flex flex-wrap bg-gray-100 p-1 rounded-xl text-xs font-medium gap-1">
-                  <button
-                    onClick={() => setFilterStatus('ALL')}
-                    className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'ALL' ? 'bg-white text-blue-600 shadow-sm font-semibold' : 'text-gray-600'}`}
-                  >
-                    Semua ({stat.ringkasan_kualitas?.total_soal})
-                  </button>
-                  <button
-                    onClick={() => setFilterStatus('PERTAHANKAN')}
-                    className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'PERTAHANKAN' ? 'bg-white text-emerald-600 shadow-sm font-semibold' : 'text-gray-600'}`}
-                  >
-                    Layak ({stat.ringkasan_kualitas?.pertahankan ?? stat.ringkasan_kualitas?.valid})
-                  </button>
-                  <button
-                    onClick={() => setFilterStatus('REVISI')}
-                    className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'REVISI' ? 'bg-white text-amber-600 shadow-sm font-semibold' : 'text-gray-600'}`}
-                  >
-                    Revisi ({stat.ringkasan_kualitas?.revisi ?? 0})
-                  </button>
-                  <button
-                    onClick={() => setFilterStatus('BUANG')}
-                    className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'BUANG' ? 'bg-white text-rose-600 shadow-sm font-semibold' : 'text-gray-600'}`}
-                  >
-                    Ganti ({stat.ringkasan_kualitas?.buang ?? 0})
-                  </button>
-                  <button
-                    onClick={() => setFilterStatus('SUKAR')}
-                    className={`px-3 py-1.5 rounded-lg transition ${filterStatus === 'SUKAR' ? 'bg-white text-purple-600 shadow-sm font-semibold' : 'text-gray-600'}`}
-                  >
-                    Sukar ({stat.ringkasan_kualitas?.sukar})
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative flex-1 sm:w-52">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
-                    <input
-                      type="text"
-                      placeholder="Cari nomor / teks soal..."
-                      value={searchSoal}
-                      onChange={(e) => setSearchSoal(e.target.value)}
-                      className="w-full pl-8 pr-3 py-1.5 border border-gray-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-
-                  <button
-                    onClick={() => toggleAllRows(Object.keys(expandedRows).length === 0)}
-                    className="px-3 py-1.5 border border-gray-200 rounded-xl text-xs font-medium text-gray-600 hover:bg-gray-50"
-                  >
-                    {Object.keys(expandedRows).length === 0 ? 'Buka Semua Pengecoh' : 'Tutup Pengecoh'}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Tabel Utama Butir Soal (Proporsional & Muat 100% di PDF) */}
-            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden print:border-gray-300 print:rounded-none">
-              <div className="overflow-x-auto print:overflow-visible">
-                <table className="w-full text-left text-xs sm:text-sm text-gray-700 print-table-analisis">
-                  <thead className="bg-gray-50 text-gray-700 font-semibold border-b border-gray-200 print:bg-gray-200">
-                    <tr>
-                      <th className="px-2 py-3 text-center w-12 print:w-[5%]">No</th>
-                      <th className="px-3 py-3 min-w-[220px] print:w-[32%]">Butir Soal & Kunci</th>
-                      <th className="px-2 py-3 text-center whitespace-nowrap print:whitespace-normal print:w-[8%]">B / S</th>
-                      <th className="px-2 py-3 text-center whitespace-nowrap print:whitespace-normal print:w-[13%]">
-                        Kesukaran (P)
-                      </th>
-                      <th className="px-2 py-3 text-center whitespace-nowrap print:whitespace-normal print:w-[14%]">
-                        Daya Pembeda (D)
-                      </th>
-                      <th className="px-2 py-3 text-center whitespace-nowrap print:whitespace-normal print:w-[12%]">
-                        Validitas (r_pbi)
-                      </th>
-                      <th className="px-2 py-3 text-left print:text-center whitespace-nowrap print:whitespace-normal print:w-[16%]">
-                        Tindak Lanjut
-                      </th>
-                      <th className="px-2.5 py-3 text-center print:hidden w-24">Pengecoh</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 print:divide-gray-300">
-                    {filteredSoal.length === 0 ? (
+              {/* Tabel Utama Butir Soal */}
+              <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div className="max-h-[68vh] overflow-auto">
+                  <table className="w-full text-left text-xs sm:text-sm text-slate-700 border-collapse">
+                    <thead className="sticky top-0 z-20 bg-slate-100 text-slate-700 font-bold border-b border-slate-200">
                       <tr>
-                        <td colSpan={8} className="px-4 py-8 text-center text-xs text-gray-500">
-                          Tidak ada butir soal yang cocok dengan filter pencarian.
-                        </td>
+                        <th className="px-2.5 py-3 text-center w-12">No</th>
+                        <th className="px-3 py-3 min-w-[240px]">Butir Soal &amp; Kunci</th>
+                        <th className="px-2.5 py-3 text-center whitespace-nowrap">B / S</th>
+                        <th className="px-2.5 py-3 text-center whitespace-nowrap">Kesukaran (P)</th>
+                        <th className="px-2.5 py-3 text-center whitespace-nowrap">Daya Pembeda (D)</th>
+                        <th className="px-2.5 py-3 text-center whitespace-nowrap">Validitas (r_pbi)</th>
+                        <th className="px-3 py-3 text-left whitespace-nowrap">Tindak Lanjut</th>
+                        <th className="px-2.5 py-3 text-center w-24">Pengecoh</th>
                       </tr>
-                    ) : (
-                      filteredSoal.map((item) => {
-                        const isExpanded = !!expandedRows[item.question_id];
-                        const hasOpsi = item.opsi_analisis && item.opsi_analisis.length > 0;
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredSoal.length === 0 ? (
+                        <tr>
+                          <td colSpan={8} className="px-4 py-10 text-center text-xs text-slate-500">
+                            Tidak ada butir soal yang cocok dengan filter pencarian.
+                          </td>
+                        </tr>
+                      ) : (
+                        filteredSoal.map((item) => {
+                          const isExpanded = !!expandedRows[item.question_id];
+                          const hasOpsi = item.opsi_analisis && item.opsi_analisis.length > 0;
 
-                        return (
-                          <React.Fragment key={item.question_id}>
-                            <tr className="hover:bg-slate-50/80 transition print:break-inside-avoid">
-                              <td className="px-2 py-3 text-center font-bold text-gray-800 align-top">
-                                {item.nomor_soal}
-                              </td>
+                          return (
+                            <React.Fragment key={item.question_id}>
+                              <tr className="hover:bg-indigo-50/30 transition">
+                                <td className="px-2.5 py-3 text-center font-bold text-slate-800 align-top">
+                                  {item.nomor_soal}
+                                </td>
 
-                              <td className="px-3 py-3 align-top">
-                                <div className="flex items-center gap-1.5 mb-1">
-                                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-100 text-slate-700">
-                                    {item.tipe_soal}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-blue-50 text-blue-700">
-                                    Kunci: {item.kunci_jawaban}
-                                  </span>
-                                </div>
-                                <p className="text-xs text-gray-700 line-clamp-2 print-soal-snippet">
-                                  {item.teks_soal || '-'}
-                                </p>
-                              </td>
-
-                              <td className="px-2 py-3 text-center align-top whitespace-nowrap">
-                                <span className="font-semibold text-emerald-600">{item.jumlah_benar}</span>
-                                <span className="text-gray-400">/</span>
-                                <span className="font-semibold text-rose-500">{item.jumlah_salah}</span>
-                              </td>
-
-                              <td className="px-2 py-3 text-center align-top">
-                                <div className="font-bold text-gray-800">{item.kesukaran?.indeks}</div>
-                                <span className={`inline-block mt-0.5 px-2 py-0.5 text-[10px] font-semibold rounded-full border ${getKesukaranBadge(item.kesukaran?.kategori)}`}>
-                                  {item.kesukaran?.kategori}
-                                </span>
-                              </td>
-
-                              <td className="px-2 py-3 text-center align-top">
-                                <div className="font-bold text-gray-800">{item.daya_pembeda?.indeks}</div>
-                                <span className={`inline-block mt-0.5 px-2 py-0.5 text-[10px] font-semibold rounded-full border ${getDayaPembedaBadge(item.daya_pembeda?.kategori)}`}>
-                                  {item.daya_pembeda?.kategori}
-                                </span>
-                              </td>
-
-                              <td className="px-2 py-3 text-center align-top">
-                                <div className="font-bold text-gray-800">{item.validitas?.r_pbi}</div>
-                                <span className={`inline-flex items-center gap-0.5 mt-0.5 text-[10px] font-semibold ${item.validitas?.status === 'Valid' ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                  {item.validitas?.status === 'Valid' ? <CheckCircle2 size={11} className="print:hidden" /> : <AlertCircle size={11} className="print:hidden" />}
-                                  {item.validitas?.status}
-                                </span>
-                              </td>
-
-                              <td className="px-2 py-3 align-top">
-                                <span className={`inline-block px-2 py-0.5 text-[10px] font-bold rounded-md ${getRekomendasiBadge(item.rekomendasi)}`}>
-                                  {item.rekomendasi}
-                                </span>
-                              </td>
-
-                              <td className="px-2.5 py-3 text-center align-top print:hidden">
-                                {hasOpsi ? (
-                                  <button
-                                    onClick={() => toggleRow(item.question_id)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-blue-50 text-gray-700 hover:text-blue-700 rounded-lg text-xs font-medium transition"
-                                  >
-                                    <span>Opsi</span>
-                                    {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] text-gray-400">MJ</span>
-                                )}
-                              </td>
-                            </tr>
-
-                            {/* BARIS RINCIAN EFEKTIVITAS PENGECOH (EXPANDABLE) */}
-                            {isExpanded && hasOpsi && (
-                              <tr className="bg-slate-50/90 print:hidden">
-                                <td colSpan={8} className="px-6 py-4">
-                                  <div className="text-xs font-bold text-gray-700 mb-2">
-                                    Distribusi Jawaban & Analisis Pengecoh — Soal No. {item.nomor_soal}
+                                <td className="px-3 py-3 align-top">
+                                  <div className="flex items-center gap-1.5 mb-1">
+                                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-100 text-slate-700">
+                                      {item.tipe_soal}
+                                    </span>
+                                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-50 text-indigo-700">
+                                      Kunci: {item.kunci_jawaban}
+                                    </span>
                                   </div>
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                                    {item.opsi_analisis.map((opt) => (
-                                      <div
-                                        key={opt.opsi_id}
-                                        className={`p-3 rounded-xl border text-xs flex flex-col justify-between ${
-                                          opt.is_correct
-                                            ? 'bg-emerald-50/70 border-emerald-300'
-                                            : 'bg-white border-gray-200'
-                                        }`}
-                                      >
-                                        <div className="flex items-start justify-between gap-2">
-                                          <div>
-                                            <span className={`inline-block font-bold mr-1.5 ${opt.is_correct ? 'text-emerald-700' : 'text-gray-800'}`}>
-                                              [{opt.kode}]
-                                            </span>
-                                            <span className="text-gray-700">{opt.teks_opsi}</span>
-                                          </div>
-                                          <span className="font-bold text-gray-800 whitespace-nowrap">
-                                            {opt.total_pilih} siswa ({opt.persentase}%)
-                                          </span>
-                                        </div>
+                                  <p className="text-xs text-slate-700 line-clamp-2">
+                                    {item.teks_soal || '-'}
+                                  </p>
+                                </td>
 
-                                        <div className="flex items-center justify-between mt-2 pt-2 border-t border-gray-100 text-[11px]">
-                                          <span className="text-gray-500">
-                                            Kel. Atas: <b>{opt.atas}</b> | Kel. Bawah: <b>{opt.bawah}</b>
-                                          </span>
-                                          <span
-                                            className={`font-semibold ${
-                                              opt.is_correct
-                                                ? 'text-emerald-700'
-                                                : opt.status === 'Berfungsi'
-                                                ? 'text-blue-600'
-                                                : 'text-amber-600'
-                                            }`}
-                                          >
-                                            {opt.status}
-                                          </span>
-                                        </div>
-                                      </div>
-                                    ))}
-                                  </div>
+                                <td className="px-2.5 py-3 text-center align-top whitespace-nowrap">
+                                  <span className="font-bold text-emerald-600">{item.jumlah_benar}</span>
+                                  <span className="text-slate-400"> / </span>
+                                  <span className="font-bold text-rose-500">{item.jumlah_salah}</span>
+                                </td>
+
+                                <td className="px-2.5 py-3 text-center align-top">
+                                  <div className="font-extrabold text-slate-800">{item.kesukaran?.indeks}</div>
+                                  <span className={`inline-block mt-0.5 px-2 py-0.5 text-[10px] font-bold rounded-full border ${getKesukaranBadge(item.kesukaran?.kategori)}`}>
+                                    {item.kesukaran?.kategori}
+                                  </span>
+                                </td>
+
+                                <td className="px-2.5 py-3 text-center align-top">
+                                  <div className="font-extrabold text-slate-800">{item.daya_pembeda?.indeks}</div>
+                                  <span className={`inline-block mt-0.5 px-2 py-0.5 text-[10px] font-bold rounded-full border ${getDayaPembedaBadge(item.daya_pembeda?.kategori)}`}>
+                                    {item.daya_pembeda?.kategori}
+                                  </span>
+                                </td>
+
+                                <td className="px-2.5 py-3 text-center align-top">
+                                  <div className="font-extrabold text-slate-800">{item.validitas?.r_pbi}</div>
+                                  <span className={`inline-flex items-center gap-0.5 mt-0.5 text-[10px] font-bold ${item.validitas?.status === 'Valid' ? 'text-emerald-600' : 'text-rose-600'}`}>
+                                    {item.validitas?.status === 'Valid' ? <CheckCircle2 size={11} /> : <AlertCircle size={11} />}
+                                    {item.validitas?.status}
+                                  </span>
+                                </td>
+
+                                <td className="px-3 py-3 align-top">
+                                  <span className={`inline-block px-2.5 py-1 text-[10px] font-bold rounded-lg ${getRekomendasiBadge(item.rekomendasi)}`}>
+                                    {item.rekomendasi}
+                                  </span>
+                                </td>
+
+                                <td className="px-2.5 py-3 text-center align-top">
+                                  {hasOpsi ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleRow(item.question_id)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 rounded-lg text-xs font-semibold transition"
+                                    >
+                                      <span>Opsi</span>
+                                      {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] text-slate-400 font-medium">MJ</span>
+                                  )}
                                 </td>
                               </tr>
-                            )}
-                          </React.Fragment>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
+
+                              {/* BARIS RINCIAN EFEKTIVITAS PENGECOH (EXPANDABLE) */}
+                              {isExpanded && hasOpsi && (
+                                <tr className="bg-slate-50/90">
+                                  <td colSpan={8} className="px-6 py-4">
+                                    <div className="text-xs font-bold text-slate-700 mb-2">
+                                      Distribusi Jawaban &amp; Analisis Pengecoh — Soal No. {item.nomor_soal}
+                                    </div>
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                                      {item.opsi_analisis.map((opt) => (
+                                        <div
+                                          key={opt.opsi_id}
+                                          className={`p-3 rounded-xl border text-xs flex flex-col justify-between ${
+                                            opt.is_correct
+                                              ? 'bg-emerald-50/70 border-emerald-300'
+                                              : 'bg-white border-slate-200'
+                                          }`}
+                                        >
+                                          <div className="flex items-start justify-between gap-2">
+                                            <div>
+                                              <span className={`inline-block font-bold mr-1.5 ${opt.is_correct ? 'text-emerald-700' : 'text-slate-800'}`}>
+                                                [{opt.kode}]
+                                              </span>
+                                              <span className="text-slate-700">{opt.teks_opsi}</span>
+                                            </div>
+                                            <span className="font-bold text-slate-800 whitespace-nowrap">
+                                              {opt.total_pilih} siswa ({opt.persentase}%)
+                                            </span>
+                                          </div>
+
+                                          <div className="flex items-center justify-between mt-2 pt-2 border-t border-slate-100 text-[11px]">
+                                            <span className="text-slate-500">
+                                              Kel. Atas: <b>{opt.atas}</b> | Kel. Bawah: <b>{opt.bawah}</b>
+                                            </span>
+                                            <span
+                                              className={`font-bold ${
+                                                opt.is_correct
+                                                  ? 'text-emerald-700'
+                                                  : opt.status === 'Berfungsi'
+                                                  ? 'text-blue-600'
+                                                  : 'text-amber-600'
+                                              }`}
+                                            >
+                                              {opt.status}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </React.Fragment>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* ================================================================
               KONTEN TAB 2: MATRIKS SKOR & JAWABAN TIAP SOAL PER SISWA
           ================================================================ */}
           {activeTab === 'matriks' && (
-            <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden print:hidden">
-              <div className="p-4 sm:p-5 border-b border-gray-100 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+            <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-slate-50/60">
                 <div>
-                  <h3 className="text-sm font-bold text-gray-800">
-                    Matriks Jawaban Butir Soal & Perolehan Skor Siswa
+                  <h3 className="text-sm font-bold text-slate-800">
+                    Matriks Jawaban Butir Soal &amp; Perolehan Skor Siswa
                   </h3>
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    Kotak <span className="text-emerald-600 font-bold">Hijau (1)</span> = Jawaban Benar,{' '}
-                    <span className="text-rose-600 font-bold">Merah (0)</span> = Jawaban Salah. Arahkan kursor ke kotak untuk melihat opsi pilihan siswa.
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Kotak <span className="text-emerald-600 font-bold">Hijau (1)</span> = Benar,{' '}
+                    <span className="text-rose-600 font-bold">Merah (0)</span> = Salah. Klik baris siswa untuk detail jawaban per nomor soal.
                   </p>
                 </div>
 
                 <div className="relative w-full sm:w-64">
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
                   <input
                     type="text"
                     placeholder="Cari nama / NIS / kelas siswa..."
                     value={searchSiswa}
                     onChange={(e) => setSearchSiswa(e.target.value)}
-                    className="w-full pl-8 pr-3 py-2 border border-gray-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-teal-500"
+                    className="w-full pl-8 pr-3 py-2 bg-white border border-slate-300 rounded-xl text-xs outline-none focus:ring-2 focus:ring-indigo-500"
                   />
                 </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs text-gray-700 border-collapse">
-                  <thead className="bg-slate-100 text-gray-700 font-bold border-b border-gray-200">
-                    <tr>
-                      <th className="px-2.5 py-3 text-center sticky left-0 bg-slate-100 z-10 w-10">No</th>
-                      <th className="px-3 py-3 sticky left-10 bg-slate-100 z-10 min-w-[180px] border-r border-gray-200">
+              {/* Kontainer Scroll dengan Header Sticky Atas & Kiri (Freeze Panes) */}
+              <div className="max-h-[68vh] overflow-auto relative">
+                <table className="w-full text-left text-xs text-slate-700 border-separate border-spacing-0">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700 font-bold">
+                      <th className="sticky top-0 left-0 z-30 bg-slate-100 px-2.5 py-3 text-center w-10 min-w-[40px] border-b border-r border-slate-200">
+                        No
+                      </th>
+                      <th className="sticky top-0 left-[40px] z-30 bg-slate-100 px-3 py-3 min-w-[185px] max-w-[195px] border-b border-r border-slate-300 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
                         Nama Siswa
                       </th>
-                      <th className="px-2.5 py-3 text-center whitespace-nowrap">Kelas</th>
+                      <th className="sticky top-0 z-20 bg-slate-100 px-2.5 py-3 text-center whitespace-nowrap border-b border-r border-slate-200">
+                        Kelas
+                      </th>
                       {(analysisData.butir_soal || []).map((q) => (
                         <th
                           key={q.question_id}
-                          className="px-1.5 py-3 text-center min-w-[30px] border-l border-gray-200/70"
+                          className="sticky top-0 z-20 bg-slate-100 px-1.5 py-3 text-center min-w-[32px] border-b border-r border-slate-200"
                           title={`Soal No. ${q.nomor_soal} (${q.tipe_soal}) — Kunci: ${q.kunci_jawaban}`}
                         >
                           S{q.nomor_soal}
                         </th>
                       ))}
-                      <th className="px-2.5 py-3 text-center bg-emerald-50 text-emerald-800 border-l border-gray-200">
+                      <th className="sticky top-0 z-20 bg-emerald-100 px-2.5 py-3 text-center text-emerald-900 border-b border-r border-slate-200">
                         Benar
                       </th>
-                      <th className="px-2.5 py-3 text-center bg-rose-50 text-rose-800">
+                      <th className="sticky top-0 z-20 bg-rose-100 px-2.5 py-3 text-center text-rose-900 border-b border-r border-slate-200">
                         Salah
                       </th>
-                      <th className="px-2.5 py-3 text-center whitespace-nowrap">Skor PG</th>
-                      <th className="px-2.5 py-3 text-center whitespace-nowrap">Skor BS</th>
-                      <th className="px-2.5 py-3 text-center whitespace-nowrap">Skor MJ</th>
-                      <th className="px-3 py-3 text-center bg-blue-50 text-blue-900 whitespace-nowrap">
-                        Nilai Ujian
+                      <th className="sticky top-0 z-20 bg-slate-100 px-2.5 py-3 text-center whitespace-nowrap border-b border-r border-slate-200">
+                        Skor PG
                       </th>
-                      <th className="px-3 py-3 text-center whitespace-nowrap">Status</th>
+                      <th className="sticky top-0 z-20 bg-slate-100 px-2.5 py-3 text-center whitespace-nowrap border-b border-r border-slate-200">
+                        Skor BS
+                      </th>
+                      <th className="sticky top-0 z-20 bg-slate-100 px-2.5 py-3 text-center whitespace-nowrap border-b border-r border-slate-200">
+                        Skor MJ
+                      </th>
+                      <th className="sticky top-0 z-20 bg-indigo-100 px-3 py-3 text-center text-indigo-950 whitespace-nowrap border-b border-r border-slate-200">
+                        Nilai
+                      </th>
+                      <th className="sticky top-0 z-20 bg-slate-100 px-3 py-3 text-center whitespace-nowrap border-b border-slate-200">
+                        Status
+                      </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-gray-100">
+                  <tbody>
                     {filteredMatriksSiswa.length === 0 ? (
                       <tr>
                         <td
                           colSpan={10 + (analysisData.butir_soal?.length || 0)}
-                          className="px-4 py-8 text-center text-gray-500"
+                          className="px-4 py-10 text-center text-slate-500"
                         >
                           Tidak ada data siswa yang cocok dengan pencarian.
                         </td>
                       </tr>
                     ) : (
                       filteredMatriksSiswa.map((siswa, idx) => (
-                        <tr key={siswa.student_exam_id} className="hover:bg-slate-50 transition">
-                          <td className="px-2.5 py-2.5 text-center font-semibold sticky left-0 bg-white z-10">
+                        <tr
+                          key={siswa.student_exam_id}
+                          onClick={() => setSelectedStudentMatrix(siswa)}
+                          className="group hover:bg-indigo-50/40 transition cursor-pointer"
+                          title={`Klik untuk rincian jawaban ${siswa.nama}`}
+                        >
+                          <td className="sticky left-0 z-10 bg-white group-hover:bg-indigo-50/40 px-2.5 py-2.5 text-center font-semibold border-b border-r border-slate-200 w-10 min-w-[40px]">
                             {idx + 1}
                           </td>
-                          <td className="px-3 py-2.5 sticky left-10 bg-white z-10 border-r border-gray-200">
-                            <div className="font-semibold text-gray-800 truncate max-w-[200px]" title={siswa.nama}>
-                              {siswa.nama}
+                          <td className="sticky left-[40px] z-10 bg-white group-hover:bg-indigo-50/40 px-3 py-2.5 border-b border-r border-slate-300 min-w-[185px] max-w-[195px] shadow-[2px_0_5px_-2px_rgba(0,0,0,0.08)]">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-bold text-slate-800 group-hover:text-indigo-900 truncate" title={siswa.nama}>
+                                {siswa.nama}
+                              </span>
+                              <Eye size={12} className="text-slate-300 group-hover:text-indigo-600 shrink-0" />
                             </div>
-                            <div className="text-[10px] text-gray-400">NIS: {siswa.nis}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">NIS: {siswa.nis}</div>
                           </td>
-                          <td className="px-2.5 py-2.5 text-center font-medium whitespace-nowrap">
+                          <td className="px-2.5 py-2.5 text-center font-bold whitespace-nowrap border-b border-r border-slate-100">
                             {siswa.kelas}
                           </td>
 
@@ -1895,7 +1864,7 @@ const AnalisisSoal = () => {
                             return (
                               <td
                                 key={qIdx}
-                                className="px-1 py-2 text-center border-l border-gray-100"
+                                className="px-1 py-2 text-center border-b border-r border-slate-100"
                                 title={`Soal ${qIdx + 1}: ${st === 1 ? 'Benar' : 'Salah'} (Pilihan: ${kodeJawab})`}
                               >
                                 <span
@@ -1911,19 +1880,25 @@ const AnalisisSoal = () => {
                             );
                           })}
 
-                          <td className="px-2.5 py-2.5 text-center font-bold text-emerald-700 bg-emerald-50/40 border-l border-gray-200">
+                          <td className="px-2.5 py-2.5 text-center font-bold text-emerald-700 bg-emerald-50/40 border-b border-r border-slate-100">
                             {siswa.jumlah_benar}
                           </td>
-                          <td className="px-2.5 py-2.5 text-center font-bold text-rose-600 bg-rose-50/40">
+                          <td className="px-2.5 py-2.5 text-center font-bold text-rose-600 bg-rose-50/40 border-b border-r border-slate-100">
                             {siswa.jumlah_salah}
                           </td>
-                          <td className="px-2.5 py-2.5 text-center font-medium">{siswa.skor_pg}</td>
-                          <td className="px-2.5 py-2.5 text-center font-medium">{siswa.skor_bs}</td>
-                          <td className="px-2.5 py-2.5 text-center font-medium">{siswa.skor_mj}</td>
-                          <td className="px-3 py-2.5 text-center font-extrabold text-blue-900 bg-blue-50/50">
+                          <td className="px-2.5 py-2.5 text-center font-medium border-b border-r border-slate-100">
+                            {siswa.skor_pg}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-medium border-b border-r border-slate-100">
+                            {siswa.skor_bs}
+                          </td>
+                          <td className="px-2.5 py-2.5 text-center font-medium border-b border-r border-slate-100">
+                            {siswa.skor_mj}
+                          </td>
+                          <td className="px-3 py-2.5 text-center font-extrabold text-indigo-950 bg-indigo-50/50 border-b border-r border-slate-100">
                             {siswa.nilai_akhir}
                           </td>
-                          <td className="px-3 py-2.5 text-center whitespace-nowrap">
+                          <td className="px-3 py-2.5 text-center whitespace-nowrap border-b border-slate-100">
                             <span
                               className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                                 siswa.tuntas
@@ -1945,32 +1920,453 @@ const AnalisisSoal = () => {
 
           {/* Info Timestamp di Web */}
           {lastProcessed && (
-            <div className="mt-3 text-right text-xs text-gray-400 print:hidden">
+            <div className="mt-3 text-right text-xs text-slate-400">
               Terakhir dihitung: {formatDateTime(lastProcessed)}
             </div>
           )}
+        </>
+      )}
 
-          {/* ================================================================
-              KOLOM TANDA TANGAN PENGESAHAN (HANYA MUNCUL SAAT PRINT / PDF)
-          ================================================================ */}
-          <div className="hidden print:grid grid-cols-2 gap-8 mt-8 text-xs text-gray-800 break-inside-avoid">
-            <div className="text-center">
-              <p>Mengetahui,</p>
-              <p className="font-semibold">Kepala Sekolah</p>
-              <div className="h-14" />
-              <p className="font-bold underline">
-                {settings?.kepala_sekolah_nama || '( ........................................ )'}
-              </p>
-              {settings?.kepala_sekolah_nip && <p>NIP/NUPTK. {settings.kepala_sekolah_nip}</p>}
+      {/* ====================================================================
+          MODAL 1: RINCIAN JAWABAN PER SISWA (KLIK BARIS DI TAB MATRIKS)
+      ==================================================================== */}
+      {selectedStudentMatrix && analysisData && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-3 sm:p-5"
+          onClick={() => setSelectedStudentMatrix(null)}
+        >
+          <div
+            className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 bg-gradient-to-r from-indigo-950 to-indigo-900 text-white flex justify-between items-center shrink-0">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-base sm:text-lg font-bold">{selectedStudentMatrix.nama}</h3>
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-indigo-100">
+                    Kelas {selectedStudentMatrix.kelas}
+                  </span>
+                </div>
+                <p className="text-xs text-indigo-200 mt-0.5">
+                  NIS: <strong>{selectedStudentMatrix.nis}</strong> • Nilai Akhir:{' '}
+                  <strong>{selectedStudentMatrix.nilai_akhir}</strong> (KKM: {selectedStudentMatrix.kkm}) • Peringkat{' '}
+                  <strong>#{selectedStudentMatrix.peringkat}</strong>
+                </p>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSelectedStudentMatrix(null)}
+                className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition"
+              >
+                <X size={18} />
+              </button>
             </div>
-            <div className="text-center">
-              <p>Ciparay, {new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' })}</p>
-              <p className="font-semibold">Guru Mata Pelajaran</p>
-              <div className="h-14" />
-              <p className="font-bold underline">{examInfo?.nama_guru || '( ........................................ )'}</p>
+
+            <div className="grid grid-cols-4 gap-3 p-4 bg-slate-50 border-b border-slate-200 shrink-0 text-center">
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <p className="text-[10px] font-bold text-slate-400 uppercase">Jawaban Benar</p>
+                <p className="text-lg font-black text-emerald-700">{selectedStudentMatrix.jumlah_benar}</p>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <p className="text-[10px] font-bold text-slate-400 uppercase">Jawaban Salah</p>
+                <p className="text-lg font-black text-rose-600">{selectedStudentMatrix.jumlah_salah}</p>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <p className="text-[10px] font-bold text-slate-400 uppercase">Nilai Ujian</p>
+                <p className="text-lg font-black text-indigo-900">{selectedStudentMatrix.nilai_akhir}</p>
+              </div>
+              <div className="bg-white p-2.5 rounded-xl border border-slate-200">
+                <p className="text-[10px] font-bold text-slate-400 uppercase">Status KKM</p>
+                <p className={`text-sm font-black mt-1 ${selectedStudentMatrix.tuntas ? 'text-emerald-700' : 'text-rose-600'}`}>
+                  {selectedStudentMatrix.tuntas ? 'TUNTAS' : 'REMEDIAL'}
+                </p>
+              </div>
+            </div>
+
+            <div className="overflow-y-auto flex-1 p-4">
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 font-bold uppercase">
+                      <th className="py-2.5 px-3 text-center w-12">No</th>
+                      <th className="py-2.5 px-3 text-center w-16">Tipe</th>
+                      <th className="py-2.5 px-3">Ringkasan Soal</th>
+                      <th className="py-2.5 px-3 text-center">Kunci</th>
+                      <th className="py-2.5 px-3 text-center">Jawaban Siswa</th>
+                      <th className="py-2.5 px-3 text-center">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(analysisData.butir_soal || []).map((q, qIdx) => {
+                      const isBenar = selectedStudentMatrix.jawaban_status?.[qIdx] === 1;
+                      const kodeSiswa = selectedStudentMatrix.jawaban_kode?.[qIdx] || '-';
+                      return (
+                        <tr key={q.question_id} className="hover:bg-slate-50">
+                          <td className="py-2 px-3 text-center font-bold text-slate-700">{q.nomor_soal}</td>
+                          <td className="py-2 px-3 text-center font-semibold text-slate-500">{q.tipe_soal}</td>
+                          <td className="py-2 px-3 text-slate-700 line-clamp-1">{q.teks_soal || '-'}</td>
+                          <td className="py-2 px-3 text-center font-bold text-indigo-700">{q.kunci_jawaban}</td>
+                          <td className="py-2 px-3 text-center font-bold text-slate-800">{kodeSiswa}</td>
+                          <td className="py-2 px-3 text-center">
+                            {isBenar ? (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                                Benar (1)
+                              </span>
+                            ) : (
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">
+                                Salah (0)
+                              </span>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
+              <button
+                type="button"
+                onClick={() => setSelectedStudentMatrix(null)}
+                className="px-4 py-1.5 bg-indigo-900 hover:bg-indigo-800 text-white rounded-lg text-xs font-bold transition"
+              >
+                Tutup
+              </button>
             </div>
           </div>
-        </>
+        </div>
+      )}
+
+      {/* ====================================================================
+          MODAL 2: PRINT PREVIEW PDF (PORTAL KE document.body -> BEBAS HALAMAN KOSONG)
+      ==================================================================== */}
+      {showPrintPreview && analysisData && createPortal(
+        <div className="analisis-print-portal fixed inset-0 z-[9999] bg-slate-900/80 backdrop-blur-xs flex flex-col">
+          <style>{`
+            @media print {
+              #root {
+                display: none !important;
+              }
+              html, body {
+                margin: 0 !important;
+                padding: 0 !important;
+                background: #ffffff !important;
+                height: auto !important;
+                overflow: visible !important;
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+              }
+              .analisis-print-portal {
+                position: static !important;
+                inset: auto !important;
+                display: block !important;
+                background: #ffffff !important;
+                height: auto !important;
+                overflow: visible !important;
+              }
+              .analisis-print-scroll {
+                display: block !important;
+                padding: 0 !important;
+                overflow: visible !important;
+              }
+              .analisis-print-sheet {
+                width: 100% !important;
+                max-width: none !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                box-shadow: none !important;
+                border: none !important;
+              }
+              .analisis-page-break {
+                page-break-before: always;
+                break-before: page;
+              }
+              table.analisis-print-table thead {
+                display: table-header-group;
+              }
+              table.analisis-print-table tr {
+                break-inside: avoid;
+                page-break-inside: avoid;
+              }
+              @page {
+                size: ${printMode === 'matriks' ? 'A4 landscape' : 'A4 portrait'};
+                margin: 10mm;
+              }
+            }
+          `}</style>
+
+          {/* Toolbar Atas Print Preview (Hilang saat dicetak) */}
+          <div className="bg-slate-900 text-white px-4 sm:px-6 py-3 flex flex-wrap justify-between items-center gap-3 border-b border-slate-700 print:hidden shrink-0">
+            <div className="flex items-center gap-3">
+              <Printer size={18} className="text-indigo-400" />
+              <div>
+                <p className="text-sm font-bold">Pratinjau Cetak / Simpan PDF</p>
+                <p className="text-[11px] text-slate-400">
+                  {printMode === 'butir'
+                    ? `Format A4 Portrait • Laporan Analisis Butir Soal (${stat.ringkasan_kualitas?.total_soal} Soal)`
+                    : `Format A4 Landscape • Matriks Skor & Jawaban Siswa (${stat.total_siswa} Peserta)`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {/* Pengalih Cepat Jenis Dokumen Cetak */}
+              <div className="inline-flex bg-slate-800 p-1 rounded-lg border border-slate-700 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setPrintMode('butir')}
+                  className={`px-2.5 py-1 rounded-md font-bold transition ${
+                    printMode === 'butir' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Analisis Butir (Portrait)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintMode('matriks')}
+                  className={`px-2.5 py-1 rounded-md font-bold transition ${
+                    printMode === 'matriks' ? 'bg-indigo-600 text-white' : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Matriks Siswa (Landscape)
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-sm transition"
+              >
+                <Printer size={15} />
+                <span>Cetak / Simpan PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPrintPreview(false)}
+                className="flex items-center gap-1 px-3 py-2 bg-slate-700 hover:bg-slate-600 text-slate-200 rounded-lg text-xs font-bold transition"
+              >
+                <X size={15} />
+                <span>Tutup</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Area Kertas A4 Preview */}
+          <div className="analisis-print-scroll flex-1 overflow-auto p-4 sm:p-8 flex flex-col items-center gap-6">
+            {printMode === 'butir' ? (
+              /* MODE 1: LAPORAN ANALISIS BUTIR SOAL (A4 PORTRAIT) */
+              <div className="analisis-print-sheet bg-white text-slate-900 shadow-2xl border border-slate-300 p-6 sm:p-8 w-[210mm] h-fit">
+                {renderKopSurat('LAPORAN ANALISIS BUTIR SOAL, VALIDITAS & RELIABILITAS UJIAN')}
+
+                {/* Metadata Ujian */}
+                <div className="grid grid-cols-2 gap-x-8 gap-y-1 text-[11px] mb-3 bg-slate-50 p-2.5 rounded-lg border border-slate-200">
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Mata Pelajaran:</span>
+                    <span className="font-bold">{examInfo?.nama_mapel || '-'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Tahun Ajaran:</span>
+                    <span className="font-bold">{examInfo?.tahun_ajaran || '-'} ({examInfo?.semester || '-'})</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Jenis Evaluasi:</span>
+                    <span className="font-bold">{examInfo?.jenis_ujian || '-'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Sampel Analisis:</span>
+                    <span className="font-bold">{getNamaKelasTerpilih()} ({stat.total_siswa} Siswa)</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Guru Pengampu:</span>
+                    <span className="font-bold">{examInfo?.nama_guru || '-'}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">KKM / Ketuntasan:</span>
+                    <span className="font-bold">{stat.kkm ?? 75} ({stat.jumlah_tuntas_kkm ?? 0} Tuntas / {stat.persentase_tuntas_kkm ?? 0}%)</span>
+                  </div>
+                </div>
+
+                {/* 5 Ringkasan Statistik Ujian */}
+                <div className="grid grid-cols-5 gap-2 mb-3 text-center text-[10px]">
+                  <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
+                    <div className="text-slate-500 font-semibold">Sampel (N)</div>
+                    <div className="font-extrabold text-xs mt-0.5">{stat.total_siswa} Siswa</div>
+                    <div className="text-[9px] text-slate-500">Kel. 27%: {stat.jumlah_kelompok_27}</div>
+                  </div>
+                  <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
+                    <div className="text-slate-500 font-semibold">Rata-Rata (Mean)</div>
+                    <div className="font-extrabold text-xs mt-0.5">{stat.rata_rata_nilai}</div>
+                    <div className="text-[9px] text-slate-500">Min {stat.nilai_terendah} / Max {stat.nilai_tertinggi}</div>
+                  </div>
+                  <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
+                    <div className="text-slate-500 font-semibold">Standar Deviasi</div>
+                    <div className="font-extrabold text-xs mt-0.5">{stat.standar_deviasi}</div>
+                    <div className="text-[9px] text-slate-500">Varians: {stat.varians_total}</div>
+                  </div>
+                  <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
+                    <div className="text-slate-500 font-semibold">Reliabilitas KR-20</div>
+                    <div className="font-extrabold text-xs mt-0.5">{stat.reliabilitas_ujian?.kr_20}</div>
+                    <div className="text-[9px] text-slate-600 font-semibold">{stat.reliabilitas_ujian?.kategori}</div>
+                  </div>
+                  <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
+                    <div className="text-slate-500 font-semibold">Kualitas Soal</div>
+                    <div className="font-extrabold text-xs mt-0.5">{stat.ringkasan_kualitas?.valid}/{stat.ringkasan_kualitas?.total_soal} Valid</div>
+                    <div className="text-[9px] text-slate-500">Layak: {stat.ringkasan_kualitas?.pertahankan} Soal</div>
+                  </div>
+                </div>
+
+                {/* Tabel Analisis Butir Soal */}
+                <table className="analisis-print-table w-full border-collapse border border-slate-400 text-[9.5px]">
+                  <thead>
+                    <tr className="bg-slate-200 text-slate-900 font-bold">
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-7">No</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-9">Tipe</th>
+                      <th className="border border-slate-400 py-1.5 px-2 text-left">Ringkasan Butir Soal</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-10">Kunci</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-11">B / S</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-16">Kesukaran (P)</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-16">Daya Beda (D)</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-16">Validitas (r)</th>
+                      <th className="border border-slate-400 py-1.5 px-1.5 text-center w-24">Tindak Lanjut</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredSoal.map((item) => (
+                      <tr key={item.question_id}>
+                        <td className="border border-slate-400 py-1 px-1 text-center font-bold">{item.nomor_soal}</td>
+                        <td className="border border-slate-400 py-1 px-1 text-center">{item.tipe_soal}</td>
+                        <td className="border border-slate-400 py-1 px-2">
+                          <div className="line-clamp-2">{item.teks_soal || '-'}</div>
+                        </td>
+                        <td className="border border-slate-400 py-1 px-1 text-center font-bold">{item.kunci_jawaban}</td>
+                        <td className="border border-slate-400 py-1 px-1 text-center">
+                          {item.jumlah_benar}/{item.jumlah_salah}
+                        </td>
+                        <td className="border border-slate-400 py-1 px-1 text-center">
+                          <div className="font-bold">{item.kesukaran?.indeks}</div>
+                          <div className="text-[8.5px] text-slate-600">{item.kesukaran?.kategori}</div>
+                        </td>
+                        <td className="border border-slate-400 py-1 px-1 text-center">
+                          <div className="font-bold">{item.daya_pembeda?.indeks}</div>
+                          <div className="text-[8.5px] text-slate-600">{item.daya_pembeda?.kategori}</div>
+                        </td>
+                        <td className="border border-slate-400 py-1 px-1 text-center">
+                          <div className="font-bold">{item.validitas?.r_pbi}</div>
+                          <div className="text-[8.5px] text-slate-600">{item.validitas?.status}</div>
+                        </td>
+                        <td className="border border-slate-400 py-1 px-1.5 text-center font-semibold">
+                          {item.rekomendasi}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <p className="text-[8.5px] text-slate-500 mt-1.5">
+                  Keterangan: P = Tingkat Kesukaran (&lt;0,30 Sukar; 0,30–0,70 Sedang; &gt;0,70 Mudah) | D = Daya Pembeda (≥0,20 Layak) | r = Validitas Point-Biserial (≥0,30 Valid).
+                </p>
+
+                {renderTandaTangan()}
+              </div>
+            ) : (
+              /* MODE 2: MATRIKS SKOR & JAWABAN SISWA (A4 LANDSCAPE — TERBAGI PER 25 SOAL AGAR PAS) */
+              soalChunks.map((chunk, cIdx) => (
+                <div
+                  key={chunk.startIdx}
+                  className={`analisis-print-sheet bg-white text-slate-900 shadow-2xl border border-slate-300 p-6 sm:p-8 w-[297mm] h-fit ${
+                    cIdx > 0 ? 'analisis-page-break' : ''
+                  }`}
+                >
+                  {renderKopSurat(
+                    `MATRIKS SKOR & JAWABAN SISWA (${examInfo?.jenis_ujian || tipeUjianBadge}) — SOAL NO. ${chunk.startIdx + 1} S.D. ${chunk.startIdx + chunk.items.length}`
+                  )}
+
+                  <div className="grid grid-cols-3 gap-4 text-[10.5px] mb-3 bg-slate-50 p-2 rounded-lg border border-slate-200">
+                    <div>
+                      <span className="text-slate-500">Mata Pelajaran: </span>
+                      <span className="font-bold">{examInfo?.nama_mapel || '-'}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Sampel Kelas: </span>
+                      <span className="font-bold">{getNamaKelasTerpilih()}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">KKM / Rata-Rata: </span>
+                      <span className="font-bold">{stat.kkm ?? 75} / {stat.rata_rata_nilai}</span>
+                    </div>
+                  </div>
+
+                  <table className="analisis-print-table w-full border-collapse border border-slate-400 text-[9px]">
+                    <thead>
+                      <tr className="bg-slate-200 text-slate-900 font-bold">
+                        <th className="border border-slate-400 py-1 px-1 text-center w-6">No</th>
+                        <th className="border border-slate-400 py-1 px-1.5 text-left">Nama Siswa</th>
+                        <th className="border border-slate-400 py-1 px-1 text-center w-11">Kelas</th>
+                        {chunk.items.map((q) => (
+                          <th key={q.question_id} className="border border-slate-400 py-1 px-0.5 text-center w-6">
+                            {q.nomor_soal}
+                          </th>
+                        ))}
+                        {cIdx === soalChunks.length - 1 && (
+                          <>
+                            <th className="border border-slate-400 py-1 px-1 text-center w-9">B/S</th>
+                            <th className="border border-slate-400 py-1 px-1 text-center w-11">Nilai</th>
+                            <th className="border border-slate-400 py-1 px-1 text-center w-14">Status</th>
+                          </>
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredMatriksSiswa.map((s, idx) => (
+                        <tr key={s.student_exam_id}>
+                          <td className="border border-slate-400 py-1 px-1 text-center">{idx + 1}</td>
+                          <td className="border border-slate-400 py-1 px-1.5 font-semibold truncate max-w-[170px]">{s.nama}</td>
+                          <td className="border border-slate-400 py-1 px-1 text-center font-bold">{s.kelas}</td>
+                          {chunk.items.map((q, offset) => {
+                            const st = s.jawaban_status?.[chunk.startIdx + offset] ?? 0;
+                            return (
+                              <td
+                                key={q.question_id}
+                                className={`border border-slate-400 py-1 px-0.5 text-center font-bold ${
+                                  st === 1 ? 'bg-emerald-50 text-emerald-800' : 'bg-rose-50 text-rose-700'
+                                }`}
+                              >
+                                {st}
+                              </td>
+                            );
+                          })}
+                          {cIdx === soalChunks.length - 1 && (
+                            <>
+                              <td className="border border-slate-400 py-1 px-1 text-center">
+                                {s.jumlah_benar}/{s.jumlah_salah}
+                              </td>
+                              <td className="border border-slate-400 py-1 px-1 text-center font-bold">
+                                {s.nilai_akhir}
+                              </td>
+                              <td className="border border-slate-400 py-1 px-1 text-center font-bold">
+                                {s.tuntas ? 'Tuntas' : 'Remedial'}
+                              </td>
+                            </>
+                          )}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+
+                  <p className="text-[8.5px] text-slate-500 mt-1.5">
+                    Keterangan: Angka <strong>1</strong> = Jawaban Benar, Angka <strong>0</strong> = Jawaban Salah / Kosong.
+                  </p>
+
+                  {cIdx === soalChunks.length - 1 && renderTandaTangan()}
+                </div>
+              ))
+            )}
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   );

@@ -91,7 +91,7 @@ const MonitoringRaport = () => {
     }
   }, [academicYearId, rawTipeUjian, tipeUjian]);
 
-  const fetchMonitoring = async () => {
+  const fetchMonitoring = async (showToast = false) => {
     if (!academicYearId) return;
     setLoading(true);
     try {
@@ -103,6 +103,9 @@ const MonitoringRaport = () => {
       });
       if (res.data?.success) {
         setData(res.data);
+        if (showToast) {
+          notifySuccess('Data monitoring berhasil diperbarui.');
+        }
       }
     } catch (err) {
       notifyError('Gagal memuat data monitoring progres raport: ' + (err.response?.data?.message || err.message));
@@ -258,18 +261,18 @@ const MonitoringRaport = () => {
 
   return (
     <div className="p-4 sm:p-6 bg-slate-50 min-h-screen font-sans text-slate-800 space-y-6 pb-20">
-      {/* HEADER & KARTU STATUS AKTIF (KONSISTEN DENGAN CETAK RAPORT & LEGER) */}
+      {/* HEADER & KARTU STATUS AKTIF (DISESUAIKAN PERSIS DENGAN INPUT NILAI RAPORT) */}
       <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
-        <div>
+        <div className="xl:max-w-2xl">
           <h1 className="text-2xl font-bold text-slate-900">Monitoring Progres Penilaian Raport</h1>
           <p className="text-sm text-slate-500">
             {requiresDeskripsi
-              ? 'Status lengkap dihitung dari kelengkapan Nilai Raport + Deskripsi Capaian Kompetensi pada kelas aktif ujian'
+              ? 'Pantau kelengkapan Nilai Raport, Deskripsi Capaian Kompetensi, dan Data Kewalian pada kelas aktif ujian'
               : 'Pantau kelengkapan input nilai guru mata pelajaran dan data kewalian pada kelas aktif ujian'}
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full xl:w-auto">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 w-full xl:w-auto xl:shrink-0">
           {/* Kartu Tahun Ajaran Aktif */}
           <div className="flex items-center gap-3 bg-white border border-slate-200 px-4 py-2 rounded-xl shadow-sm shrink-0">
             <div className="bg-indigo-100 p-2 rounded-lg text-indigo-600">
@@ -292,23 +295,9 @@ const MonitoringRaport = () => {
               <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">
                 JENIS UJIAN AKTIF
               </span>
-              <span className="text-sm font-bold text-emerald-800">
-                {tipeUjian}
-              </span>
+              <span className="text-sm font-bold text-emerald-800">{tipeUjian}</span>
             </div>
           </div>
-
-          {/* Tombol Muat Ulang */}
-          <button
-            type="button"
-            onClick={fetchMonitoring}
-            disabled={loading}
-            className="px-4 py-2.5 bg-indigo-900 hover:bg-indigo-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition shrink-0"
-            title="Muat Ulang Data Monitoring"
-          >
-            <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
-            <span>{loading ? 'Memuat...' : 'Refresh'}</span>
-          </button>
         </div>
       </div>
 
@@ -374,16 +363,28 @@ const MonitoringRaport = () => {
             {/* KOLOM KIRI (7 KOLOM): REKAP KELENGKAPAN PER KELAS AKTIF UJIAN */}
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-4 border-b border-slate-200 bg-slate-50/80 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-start justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                      <School size={16} className="text-indigo-600" />
+                      <School size={16} className="text-indigo-600 shrink-0" />
                       <span>Rekap Kelengkapan Per Kelas Aktif Ujian ({filteredKelasList.length})</span>
                     </h3>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      Klik pada baris kelas untuk melihat rincian nilai, deskripsi &amp; status siswa
+                      Klik pada baris kelas untuk melihat rincian nilai, deskripsi &amp; status kewalian siswa
                     </p>
                   </div>
+
+                  {/* Tombol Refresh rapi sejajar header kartu */}
+                  <button
+                    type="button"
+                    onClick={() => fetchMonitoring(true)}
+                    disabled={loading}
+                    className="px-3 py-1.5 bg-white hover:bg-indigo-50 disabled:opacity-60 text-indigo-900 border border-slate-300 hover:border-indigo-300 rounded-xl text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition shrink-0"
+                    title="Muat ulang data monitoring terbaru"
+                  >
+                    <RefreshCw size={13} className={loading ? 'animate-spin text-indigo-600' : 'text-indigo-600'} />
+                    <span>{loading ? 'Memuat...' : 'Refresh'}</span>
+                  </button>
                 </div>
 
                 {/* Bar Filter Kelas */}
@@ -430,13 +431,13 @@ const MonitoringRaport = () => {
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase">
-                      <th className="p-3.5 whitespace-nowrap">Kelas</th>
-                      <th className="p-3.5 whitespace-nowrap">Wali Kelas</th>
-                      <th className="p-3.5 whitespace-nowrap min-w-[175px]">
+                      <th className="py-3 px-2.5 whitespace-nowrap">Kelas</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">Wali Kelas</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap min-w-[140px]">
                         {requiresDeskripsi ? 'Progres Nilai & Deskripsi' : 'Progres Nilai Mapel'}
                       </th>
-                      <th className="p-3.5 whitespace-nowrap">Data Kewalian</th>
-                      <th className="p-3.5 whitespace-nowrap text-center w-16">Detail</th>
+                      <th className="py-3 px-2.5 whitespace-nowrap">Data Kewalian</th>
+                      <th className="py-3 px-2 whitespace-nowrap text-center w-12">Detail</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -447,64 +448,80 @@ const MonitoringRaport = () => {
                         </td>
                       </tr>
                     ) : (
-                      filteredKelasList.map((cls) => (
-                        <tr
-                          key={cls.class_id}
-                          onClick={() => handleOpenClassDetail(cls, 'mapel')}
-                          className="hover:bg-indigo-50/40 transition-colors cursor-pointer group"
-                          title={`Klik untuk melihat detail progres Kelas ${cls.nama_kelas}`}
-                        >
-                          <td className="p-3.5 whitespace-nowrap">
-                            <div className="font-bold text-slate-800 group-hover:text-indigo-900">
-                              {cls.nama_kelas}
-                            </div>
-                            <div className="text-[10px] text-slate-400 font-medium">
-                              {cls.total_siswa} Siswa Aktif
-                            </div>
-                          </td>
-                          <td className="p-3.5 text-slate-600 whitespace-nowrap">{cls.nama_wali}</td>
-                          <td className="p-3.5">
-                            <div className="flex items-center justify-between mb-1 font-semibold">
-                              <span className="text-slate-700">
-                                {cls.mapel_selesai}/{cls.total_mapel} Mapel
-                              </span>
+                      filteredKelasList.map((cls) => {
+                        const hasAnyWaliComponent =
+                          (cls.wali_absensi_terisi || 0) > 0 ||
+                          (cls.wali_catatan_terisi || 0) > 0 ||
+                          (cls.wali_ekskul_terisi || 0) > 0;
+
+                        const waliBadgeClass =
+                          cls.persen_wali === 100
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : cls.persen_wali > 0 || hasAnyWaliComponent
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-slate-100 text-slate-600';
+
+                        return (
+                          <tr
+                            key={cls.class_id}
+                            onClick={() => handleOpenClassDetail(cls, 'mapel')}
+                            className="hover:bg-indigo-50/40 transition-colors cursor-pointer group"
+                            title={`Klik untuk melihat detail progres Kelas ${cls.nama_kelas}`}
+                          >
+                            <td className="py-3 px-2.5 whitespace-nowrap">
+                              <div className="font-bold text-slate-800 group-hover:text-indigo-900">
+                                {cls.nama_kelas}
+                              </div>
+                              <div className="text-[10px] text-slate-400 font-medium">
+                                {cls.total_siswa} Siswa Aktif
+                              </div>
+                            </td>
+                            <td className="py-3 px-2.5 text-slate-600 max-w-[155px] truncate" title={cls.nama_wali}>
+                              {cls.nama_wali}
+                            </td>
+                            <td className="py-3 px-2.5">
+                              <div className="flex items-center justify-between mb-1 font-semibold">
+                                <span className="text-slate-700">
+                                  {cls.mapel_selesai}/{cls.total_mapel} Mapel
+                                </span>
+                                <span
+                                  className={
+                                    cls.persen_mapel === 100
+                                      ? 'text-emerald-600 font-bold'
+                                      : 'text-indigo-700 font-bold'
+                                  }
+                                >
+                                  {cls.persen_mapel}%
+                                </span>
+                              </div>
+                              <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full transition-all duration-500 ${
+                                    cls.persen_mapel === 100 ? 'bg-emerald-500' : 'bg-indigo-600'
+                                  }`}
+                                  style={{ width: `${cls.persen_mapel}%` }}
+                                />
+                              </div>
+                            </td>
+                            <td className="py-3 px-2.5 whitespace-nowrap">
                               <span
-                                className={
-                                  cls.persen_mapel === 100
-                                    ? 'text-emerald-600 font-bold'
-                                    : 'text-indigo-700 font-bold'
-                                }
+                                className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-bold ${waliBadgeClass}`}
+                                title="Lengkap apabila Absensi (S/I/A), Catatan Wali Kelas, dan Ekskul aktif sudah terisi"
                               >
-                                {cls.persen_mapel}%
+                                {cls.wali_terisi}/{cls.total_siswa} Siswa ({cls.persen_wali}%)
                               </span>
-                            </div>
-                            <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
-                              <div
-                                className={`h-full rounded-full transition-all duration-500 ${
-                                  cls.persen_mapel === 100 ? 'bg-emerald-500' : 'bg-indigo-600'
-                                }`}
-                                style={{ width: `${cls.persen_mapel}%` }}
-                              />
-                            </div>
-                          </td>
-                          <td className="p-3.5 whitespace-nowrap">
-                            <span
-                              className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                                cls.persen_wali === 100
-                                  ? 'bg-emerald-100 text-emerald-700'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {cls.wali_terisi}/{cls.total_siswa} Siswa ({cls.persen_wali}%)
-                            </span>
-                          </td>
-                          <td className="p-3.5 text-center whitespace-nowrap">
-                            <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-100 group-hover:bg-indigo-900 text-slate-500 group-hover:text-white transition">
-                              <Eye size={14} />
-                            </span>
-                          </td>
-                        </tr>
-                      ))
+                              <div className="text-[10px] text-slate-500 mt-1 font-medium">
+                                Abs: <b>{cls.wali_absensi_terisi ?? 0}</b> • Cat: <b>{cls.wali_catatan_terisi ?? 0}</b> • Eks: <b>{cls.wali_ekskul_terisi ?? 0}</b>
+                              </div>
+                            </td>
+                            <td className="py-3 px-2 text-center whitespace-nowrap">
+                              <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-100 group-hover:bg-indigo-900 text-slate-500 group-hover:text-white transition">
+                                <Eye size={14} />
+                              </span>
+                            </td>
+                          </tr>
+                        );
+                      })
                     )}
                   </tbody>
                 </table>
@@ -515,16 +532,21 @@ const MonitoringRaport = () => {
             <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-4 border-b border-slate-200 bg-slate-50/80 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                    <AlertCircle size={16} className="text-amber-500 shrink-0" />
-                    <span>Antrean Mapel Belum Selesai ({filteredAntreanList.length})</span>
-                  </h3>
+                  <div>
+                    <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                      <AlertCircle size={16} className="text-amber-500 shrink-0" />
+                      <span>Antrean Mapel Belum Selesai ({filteredAntreanList.length})</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Daftar mata pelajaran yang menunggu kelengkapan guru
+                    </p>
+                  </div>
 
                   <button
                     type="button"
                     onClick={handleCopyRekapWa}
                     disabled={filteredAntreanList.length === 0}
-                    className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1 transition shrink-0"
+                    className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 text-emerald-800 border border-emerald-200 rounded-xl text-[11px] font-bold flex items-center gap-1.5 transition shrink-0"
                     title="Salin daftar tunggakan nilai & deskripsi format WhatsApp"
                   >
                     {copiedWa ? <Check size={13} /> : <Copy size={13} />}
@@ -695,7 +717,13 @@ const MonitoringRaport = () => {
 
                   <div className="bg-white p-3 rounded-xl border border-slate-200/80">
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Absensi Wali</p>
-                    <p className="text-lg font-black text-emerald-700 mt-0.5">
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        classDetailData.ringkasan_kewalian.absensi_terisi >= classDetailData.ringkasan_kewalian.total_siswa
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
                       {classDetailData.ringkasan_kewalian.absensi_terisi}/
                       {classDetailData.ringkasan_kewalian.total_siswa}
                       <span className="text-xs font-semibold text-slate-400 ml-1">Siswa</span>
@@ -704,7 +732,13 @@ const MonitoringRaport = () => {
 
                   <div className="bg-white p-3 rounded-xl border border-slate-200/80">
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Catatan Wali</p>
-                    <p className="text-lg font-black text-blue-700 mt-0.5">
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        classDetailData.ringkasan_kewalian.catatan_terisi >= classDetailData.ringkasan_kewalian.total_siswa
+                          ? 'text-emerald-700'
+                          : 'text-blue-700'
+                      }`}
+                    >
                       {classDetailData.ringkasan_kewalian.catatan_terisi}/
                       {classDetailData.ringkasan_kewalian.total_siswa}
                       <span className="text-xs font-semibold text-slate-400 ml-1">Siswa</span>
@@ -713,7 +747,13 @@ const MonitoringRaport = () => {
 
                   <div className="bg-white p-3 rounded-xl border border-slate-200/80">
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Ekstrakurikuler</p>
-                    <p className="text-lg font-black text-amber-700 mt-0.5">
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        classDetailData.ringkasan_kewalian.ekskul_terisi >= classDetailData.ringkasan_kewalian.total_siswa
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
                       {classDetailData.ringkasan_kewalian.ekskul_terisi}/
                       {classDetailData.ringkasan_kewalian.total_siswa}
                       <span className="text-xs font-semibold text-slate-400 ml-1">Siswa</span>
@@ -844,6 +884,7 @@ const MonitoringRaport = () => {
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Absensi (S/I/A)</th>
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Catatan Wali</th>
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Ekskul</th>
+                            <th className="py-2.5 px-3 whitespace-nowrap text-center">Kewalian</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -875,7 +916,9 @@ const MonitoringRaport = () => {
                                     {st.sakit}/{st.izin}/{st.alpa}
                                   </span>
                                 ) : (
-                                  <span className="text-rose-500 font-semibold">Belum</span>
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600">
+                                    Belum
+                                  </span>
                                 )}
                               </td>
                               <td className="py-2.5 px-3 whitespace-nowrap text-center">
@@ -900,6 +943,17 @@ const MonitoringRaport = () => {
                                   {st.ekskul_terisi ? 'Terisi' : 'Kosong'}
                                 </span>
                               </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    st.kewalian_lengkap
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {st.kewalian_lengkap ? 'Lengkap' : 'Belum'}
+                                </span>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -913,7 +967,7 @@ const MonitoringRaport = () => {
                   <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
                     <Sparkles size={13} className="text-indigo-600" />
                     {classDetailData.requires_deskripsi
-                      ? 'Status Lengkap membutuhkan Nilai Raport & Deskripsi Capaian Kompetensi terisi penuh.'
+                      ? 'Kewalian Lengkap mencakup Absensi (S/I/A), Catatan Wali Kelas & Ekskul (Prestasi dikecualikan).'
                       : 'Data disinkronkan langsung dengan jadwal ujian dan input nilai guru mapel.'}
                   </span>
                   <div className="flex items-center gap-2">

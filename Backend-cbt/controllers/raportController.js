@@ -18,6 +18,36 @@ const isDeskripsiValid = (val) => {
     return trimmed !== '' && trimmed !== '-';
 };
 
+// Evaluasi 3 syarat kelengkapan kewalian per siswa (Prestasi dikecualikan)
+const evaluateStudentKewalian = (hr) => {
+    if (!hr) {
+        return {
+            absensi_terisi: false,
+            catatan_terisi: false,
+            ekskul_terisi: false,
+            kewalian_lengkap: false
+        };
+    }
+
+    const adaCatatan = isDeskripsiValid(hr.catatan_wali_kelas);
+    const adaEkskul = Number(hr.jumlah_ekskul) > 0;
+    // Absensi dianggap terisi jika wali kelas sudah klik simpan form Absensi & Catatan (is_absensi_saved = 1),
+    // ATAU memiliki input S/I/A > 0, ATAU sudah mengisi catatan wali kelas (kompatibilitas data lama)
+    const adaAbsensi =
+        Number(hr.is_absensi_saved) === 1 ||
+        Number(hr.sakit) > 0 ||
+        Number(hr.izin) > 0 ||
+        Number(hr.alpa) > 0 ||
+        adaCatatan;
+
+    return {
+        absensi_terisi: adaAbsensi,
+        catatan_terisi: adaCatatan,
+        ekskul_terisi: adaEkskul,
+        kewalian_lengkap: adaAbsensi && adaCatatan && adaEkskul
+    };
+};
+
 // ==========================================
 // HELPER: PASTIKAN KOLOM URUTAN & ALIAS MAPEL TERSEDIA
 // ==========================================
@@ -42,6 +72,27 @@ const ensureSubjectRaportColumns = async () => {
         subjectColsChecked = true;
     } catch (err) {
         console.error('Warning ensureSubjectRaportColumns:', err.message);
+    }
+};
+
+// Helper: Pastikan kolom is_absensi_saved tersedia di homeroom_records
+let homeroomColsChecked = false;
+const ensureHomeroomColumns = async () => {
+    if (homeroomColsChecked) return;
+    try {
+        const [cols] = await db.query(`
+            SELECT COLUMN_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'homeroom_records'
+              AND COLUMN_NAME = 'is_absensi_saved'
+        `);
+        if (cols.length === 0) {
+            await db.query('ALTER TABLE homeroom_records ADD COLUMN is_absensi_saved TINYINT(1) NOT NULL DEFAULT 0');
+        }
+        homeroomColsChecked = true;
+    } catch (err) {
+        console.error('Warning ensureHomeroomColumns:', err.message);
     }
 };
 
@@ -589,7 +640,7 @@ const getCetakRaportSekelas = async (req, res) => {
 };
 
 // ==========================================
-// 4. MONITORING PROGRES RAPORT (NILAI + DESKRIPSI UNTUK NON-PSTS)
+// 4. MONITORING PROGRES RAPORT (NILAI + DESKRIPSI + KEWALIAN LENGKAP)
 // ==========================================
 const getMonitoringProgres = async (req, res) => {
     const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
@@ -597,6 +648,7 @@ const getMonitoringProgres = async (req, res) => {
     const requiresDeskripsi = baseTipe !== 'PSTS';
 
     try {
+        await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
 
         const [classes] = await db.query(`
@@ -644,17 +696,44 @@ const getMonitoringProgres = async (req, res) => {
             }
         });
 
-        const [homeroomCounts] = await db.query(`
-            SELECT h.class_id, COUNT(DISTINCT h.siswa_id) AS jumlah_terisi
-            FROM homeroom_records h
-            JOIN users_siswa s ON h.siswa_id = s.id AND s.status = 'Aktif' AND s.class_id = h.class_id
-            WHERE h.academic_year_id = ?
-            GROUP BY h.class_id
+        // Ambil detail kewalian setiap siswa aktif (Absensi, Catatan Wali, Ekskul Aktif A/B/C) — Prestasi dikecualikan
+        const [homeroomRows] = await db.query(`
+            SELECT 
+                s.class_id,
+                s.id AS siswa_id,
+                h.sakit,
+                h.izin,
+                h.alpa,
+                h.catatan_wali_kelas,
+                COALESCE(h.is_absensi_saved, 0) AS is_absensi_saved,
+                (
+                    SELECT COUNT(*) 
+                    FROM student_extracurriculars se 
+                    WHERE se.homeroom_record_id = h.id 
+                      AND se.predikat IN ('A', 'B', 'C')
+                ) AS jumlah_ekskul
+            FROM users_siswa s
+            LEFT JOIN homeroom_records h 
+                ON h.siswa_id = s.id 
+                AND h.academic_year_id = ?
+            WHERE s.status = 'Aktif'
         `, [academic_year_id]);
 
-        const homeroomCountMap = {};
-        homeroomCounts.forEach(hc => {
-            homeroomCountMap[hc.class_id] = Number(hc.jumlah_terisi);
+        const waliStatsByClass = {};
+        homeroomRows.forEach(row => {
+            if (!waliStatsByClass[row.class_id]) {
+                waliStatsByClass[row.class_id] = {
+                    lengkap: 0,
+                    absensi: 0,
+                    catatan: 0,
+                    ekskul: 0
+                };
+            }
+            const evalRes = evaluateStudentKewalian(row);
+            if (evalRes.absensi_terisi) waliStatsByClass[row.class_id].absensi++;
+            if (evalRes.catatan_terisi) waliStatsByClass[row.class_id].catatan++;
+            if (evalRes.ekskul_terisi) waliStatsByClass[row.class_id].ekskul++;
+            if (evalRes.kewalian_lengkap) waliStatsByClass[row.class_id].lengkap++;
         });
 
         let totalSlotMapel = 0;
@@ -704,7 +783,8 @@ const getMonitoringProgres = async (req, res) => {
                 }
             });
 
-            const waliTerisi = homeroomCountMap[cls.id] || 0;
+            const wStat = waliStatsByClass[cls.id] || { lengkap: 0, absensi: 0, catatan: 0, ekskul: 0 };
+            const waliTerisi = wStat.lengkap;
             const persenMapel = Math.round((mapelSelesaiDiKelas / classSubjects.length) * 100);
             const persenWali = Math.min(100, Math.round((waliTerisi / totalSiswa) * 100));
 
@@ -718,6 +798,9 @@ const getMonitoringProgres = async (req, res) => {
                 total_mapel: classSubjects.length,
                 persen_mapel: persenMapel,
                 wali_terisi: waliTerisi,
+                wali_absensi_terisi: wStat.absensi,
+                wali_catatan_terisi: wStat.catatan,
+                wali_ekskul_terisi: wStat.ekskul,
                 persen_wali: persenWali
             });
         }
@@ -754,6 +837,7 @@ const getMonitoringDetailKelas = async (req, res) => {
     const requiresDeskripsi = baseTipe !== 'PSTS';
 
     try {
+        await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
 
         // 1. Info Kelas & Wali Kelas
@@ -900,11 +984,17 @@ const getMonitoringDetailKelas = async (req, res) => {
             };
         });
 
-        // 5. Data Kewalian per Siswa (Absensi, Catatan Wali, Ekskul)
+        // 5. Data Kewalian per Siswa (Absensi, Catatan Wali, Ekskul Aktif A/B/C) — Prestasi dikecualikan
         const [hrRows] = await db.query(`
             SELECT 
                 h.id, h.siswa_id, h.sakit, h.izin, h.alpa, h.catatan_wali_kelas,
-                (SELECT COUNT(*) FROM student_extracurriculars se WHERE se.homeroom_record_id = h.id AND se.predikat IS NOT NULL AND se.predikat != '') AS jumlah_ekskul
+                COALESCE(h.is_absensi_saved, 0) AS is_absensi_saved,
+                (
+                    SELECT COUNT(*) 
+                    FROM student_extracurriculars se 
+                    WHERE se.homeroom_record_id = h.id 
+                      AND se.predikat IN ('A', 'B', 'C')
+                ) AS jumlah_ekskul
             FROM homeroom_records h
             WHERE h.class_id = ? AND h.academic_year_id = ?
         `, [class_id, academic_year_id]);
@@ -912,9 +1002,10 @@ const getMonitoringDetailKelas = async (req, res) => {
         const hrByStudent = {};
         hrRows.forEach(hr => { hrByStudent[String(hr.siswa_id)] = hr; });
 
-        let siswaKewalianLengkap = 0;
+        let siswaAbsensiTerisi = 0;
         let siswaCatatanTerisi = 0;
         let siswaEkskulTerisi = 0;
+        let siswaKewalianLengkap = 0;
 
         const detailSiswa = students.map((st, idx) => {
             const uKey = String(st.id);
@@ -923,13 +1014,12 @@ const getMonitoringDetailKelas = async (req, res) => {
             const mapelNilaiCount = nilaiMapelByStudent[uKey]?.size || 0;
             const mapelDescCount = descMapelByStudent[uKey]?.size || 0;
 
-            const adaRecordWali = Boolean(hr);
-            const adaCatatan = Boolean(hr && hr.catatan_wali_kelas && String(hr.catatan_wali_kelas).trim() !== '');
-            const adaEkskul = Boolean(hr && Number(hr.jumlah_ekskul) > 0);
+            const evalWali = evaluateStudentKewalian(hr);
 
-            if (adaRecordWali) siswaKewalianLengkap++;
-            if (adaCatatan) siswaCatatanTerisi++;
-            if (adaEkskul) siswaEkskulTerisi++;
+            if (evalWali.absensi_terisi) siswaAbsensiTerisi++;
+            if (evalWali.catatan_terisi) siswaCatatanTerisi++;
+            if (evalWali.ekskul_terisi) siswaEkskulTerisi++;
+            if (evalWali.kewalian_lengkap) siswaKewalianLengkap++;
 
             return {
                 no: idx + 1,
@@ -941,9 +1031,10 @@ const getMonitoringDetailKelas = async (req, res) => {
                 mapel_deskripsi_terisi: mapelDescCount,
                 total_mapel: subjects.length,
                 nilai_lengkap: subjects.length > 0 && mapelLengkapCount >= subjects.length,
-                absensi_terisi: adaRecordWali,
-                catatan_terisi: adaCatatan,
-                ekskul_terisi: adaEkskul,
+                absensi_terisi: evalWali.absensi_terisi,
+                catatan_terisi: evalWali.catatan_terisi,
+                ekskul_terisi: evalWali.ekskul_terisi,
+                kewalian_lengkap: evalWali.kewalian_lengkap,
                 sakit: hr?.sakit ?? 0,
                 izin: hr?.izin ?? 0,
                 alpa: hr?.alpa ?? 0
@@ -962,7 +1053,8 @@ const getMonitoringDetailKelas = async (req, res) => {
                 total_siswa: totalSiswa
             },
             ringkasan_kewalian: {
-                absensi_terisi: siswaKewalianLengkap,
+                kewalian_lengkap: siswaKewalianLengkap,
+                absensi_terisi: siswaAbsensiTerisi,
                 catatan_terisi: siswaCatatanTerisi,
                 ekskul_terisi: siswaEkskulTerisi,
                 total_siswa: totalSiswa

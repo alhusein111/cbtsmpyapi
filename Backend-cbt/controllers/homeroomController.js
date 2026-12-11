@@ -10,6 +10,27 @@ const normalizeBaseExamType = (raw) => {
     return 'PSAS';
 };
 
+// Helper: Pastikan kolom penanda simpan absensi tersedia di homeroom_records
+let homeroomColsChecked = false;
+const ensureHomeroomColumns = async () => {
+    if (homeroomColsChecked) return;
+    try {
+        const [cols] = await db.query(`
+            SELECT COLUMN_NAME
+            FROM INFORMATION_SCHEMA.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE()
+              AND TABLE_NAME = 'homeroom_records'
+              AND COLUMN_NAME = 'is_absensi_saved'
+        `);
+        if (cols.length === 0) {
+            await db.query('ALTER TABLE homeroom_records ADD COLUMN is_absensi_saved TINYINT(1) NOT NULL DEFAULT 0');
+        }
+        homeroomColsChecked = true;
+    } catch (err) {
+        console.error('Warning ensureHomeroomColumns:', err.message);
+    }
+};
+
 // Helper: Ambil Tahun Ajaran Aktif jika parameter kosong
 const resolveAcademicYearId = async (academic_year_id) => {
     if (academic_year_id && academic_year_id !== 'undefined' && academic_year_id !== 'null') {
@@ -142,6 +163,7 @@ const getHomeroomData = async (req, res) => {
     const baseTipe = normalizeBaseExamType(rawTipeUjian);
 
     try {
+        await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
 
         const [classRows] = await db.query('SELECT tingkat FROM classes WHERE id = ?', [class_id]);
@@ -159,6 +181,7 @@ const getHomeroomData = async (req, res) => {
                 COALESCE(h.izin, 0) AS izin,
                 COALESCE(h.alpa, 0) AS alpa,
                 COALESCE(h.catatan_wali_kelas, '') AS catatan_wali_kelas,
+                COALESCE(h.is_absensi_saved, 0) AS is_absensi_saved,
                 h.status_keputusan,
                 h.deskripsi_keputusan,
                 (
@@ -237,6 +260,7 @@ const getHomeroomData = async (req, res) => {
 const saveHomeroomData = async (req, res) => {
     const { class_id, homeroom_data } = req.body;
     try {
+        await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.body.academic_year_id);
         if (!Array.isArray(homeroom_data) || homeroom_data.length === 0) {
             return res.json({ success: true, message: 'Tidak ada data yang disimpan.' });
@@ -250,19 +274,21 @@ const saveHomeroomData = async (req, res) => {
             Number(data.izin) || 0,
             Number(data.alpa) || 0,
             data.catatan_wali_kelas || '',
+            1, // is_absensi_saved = 1 karena wali kelas menyimpan form absensi & catatan
             data.status_keputusan || null,
             data.deskripsi_keputusan || null
         ]);
 
         const query = `
             INSERT INTO homeroom_records
-            (siswa_id, class_id, academic_year_id, sakit, izin, alpa, catatan_wali_kelas, status_keputusan, deskripsi_keputusan)
+            (siswa_id, class_id, academic_year_id, sakit, izin, alpa, catatan_wali_kelas, is_absensi_saved, status_keputusan, deskripsi_keputusan)
             VALUES ?
             ON DUPLICATE KEY UPDATE
             sakit = VALUES(sakit),
             izin = VALUES(izin),
             alpa = VALUES(alpa),
             catatan_wali_kelas = VALUES(catatan_wali_kelas),
+            is_absensi_saved = 1,
             status_keputusan = VALUES(status_keputusan),
             deskripsi_keputusan = VALUES(deskripsi_keputusan)
         `;
@@ -317,6 +343,7 @@ const getStudentExtracurriculars = async (req, res) => {
 const saveStudentExtracurriculars = async (req, res) => {
     const { class_id, ekskul_data } = req.body;
     try {
+        await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.body.academic_year_id);
         if (!ekskul_data || ekskul_data.length === 0) {
             return res.json({ success: true, message: 'Tidak ada data ekskul yang disimpan.' });
@@ -336,8 +363,9 @@ const saveStudentExtracurriculars = async (req, res) => {
         for (const data of ekskul_data) {
             let hr_id = homeroomMap[data.siswa_id];
             if (!hr_id) {
+                // Pembuatan record induk otomatis saat simpan ekskul TIDAK menandai absensi sudah diisi (is_absensi_saved = 0)
                 const [insertHR] = await db.query(
-                    'INSERT INTO homeroom_records (siswa_id, class_id, academic_year_id, sakit, izin, alpa) VALUES (?, ?, ?, 0, 0, 0)',
+                    'INSERT INTO homeroom_records (siswa_id, class_id, academic_year_id, sakit, izin, alpa, is_absensi_saved) VALUES (?, ?, ?, 0, 0, 0, 0)',
                     [data.siswa_id, class_id, academic_year_id]
                 );
                 hr_id = insertHR.insertId;

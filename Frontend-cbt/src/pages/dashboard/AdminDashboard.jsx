@@ -400,7 +400,7 @@ const AdminDashboard = ({ socket }) => {
                 </div>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {requiresDeskripsi
-                    ? 'Klik kartu kelas untuk cek rincian Nilai Raport + Deskripsi Capaian Kompetensi & kewalian'
+                    ? 'Klik kartu kelas untuk cek rincian Nilai Raport + Deskripsi Capaian Kompetensi & kewalian (Absensi, Catatan & Ekskul)'
                     : 'Klik pada kartu kelas peserta ujian untuk melihat detail pengisian nilai guru mapel & kewalian'}
                 </p>
               </div>
@@ -513,7 +513,11 @@ const AdminDashboard = ({ socket }) => {
                       Mapel: <strong className="text-slate-700">{cls.mapel_selesai}/{cls.total_mapel}</strong> Lengkap
                     </span>
                     <span>
-                      Kewalian: <strong className="text-slate-700">{cls.wali_terisi}/{cls.total_siswa}</strong> Siswa
+                      Kewalian:{' '}
+                      <strong className={cls.persen_wali === 100 ? 'text-emerald-700' : 'text-slate-700'}>
+                        {cls.wali_terisi}/{cls.total_siswa}
+                      </strong>{' '}
+                      Siswa
                     </span>
                   </div>
                 </button>
@@ -583,7 +587,13 @@ const AdminDashboard = ({ socket }) => {
 
                   <div className="bg-white p-3 rounded-xl border border-slate-200/80">
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Absensi Wali</p>
-                    <p className="text-lg font-black text-emerald-700 mt-0.5">
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        classDetailData.ringkasan_kewalian.absensi_terisi >= classDetailData.ringkasan_kewalian.total_siswa
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
                       {classDetailData.ringkasan_kewalian.absensi_terisi}/
                       {classDetailData.ringkasan_kewalian.total_siswa}
                       <span className="text-xs font-semibold text-slate-400 ml-1">Siswa</span>
@@ -592,7 +602,13 @@ const AdminDashboard = ({ socket }) => {
 
                   <div className="bg-white p-3 rounded-xl border border-slate-200/80">
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Catatan Wali</p>
-                    <p className="text-lg font-black text-blue-700 mt-0.5">
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        classDetailData.ringkasan_kewalian.catatan_terisi >= classDetailData.ringkasan_kewalian.total_siswa
+                          ? 'text-emerald-700'
+                          : 'text-blue-700'
+                      }`}
+                    >
                       {classDetailData.ringkasan_kewalian.catatan_terisi}/
                       {classDetailData.ringkasan_kewalian.total_siswa}
                       <span className="text-xs font-semibold text-slate-400 ml-1">Siswa</span>
@@ -601,7 +617,13 @@ const AdminDashboard = ({ socket }) => {
 
                   <div className="bg-white p-3 rounded-xl border border-slate-200/80">
                     <p className="text-[10px] font-bold text-slate-400 uppercase">Ekstrakurikuler</p>
-                    <p className="text-lg font-black text-amber-700 mt-0.5">
+                    <p
+                      className={`text-lg font-black mt-0.5 ${
+                        classDetailData.ringkasan_kewalian.ekskul_terisi >= classDetailData.ringkasan_kewalian.total_siswa
+                          ? 'text-emerald-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
                       {classDetailData.ringkasan_kewalian.ekskul_terisi}/
                       {classDetailData.ringkasan_kewalian.total_siswa}
                       <span className="text-xs font-semibold text-slate-400 ml-1">Siswa</span>
@@ -732,6 +754,7 @@ const AdminDashboard = ({ socket }) => {
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Absensi (S/I/A)</th>
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Catatan Wali</th>
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Ekskul</th>
+                            <th className="py-2.5 px-3 whitespace-nowrap text-center">Kewalian</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
@@ -763,7 +786,9 @@ const AdminDashboard = ({ socket }) => {
                                     {st.sakit}/{st.izin}/{st.alpa}
                                   </span>
                                 ) : (
-                                  <span className="text-rose-500 font-semibold">Belum</span>
+                                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-600">
+                                    Belum
+                                  </span>
                                 )}
                               </td>
                               <td className="py-2.5 px-3 whitespace-nowrap text-center">
@@ -788,6 +813,17 @@ const AdminDashboard = ({ socket }) => {
                                   {st.ekskul_terisi ? 'Terisi' : 'Kosong'}
                                 </span>
                               </td>
+                              <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                    st.kewalian_lengkap
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {st.kewalian_lengkap ? 'Lengkap' : 'Belum'}
+                                </span>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -801,7 +837,7 @@ const AdminDashboard = ({ socket }) => {
                   <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
                     <Sparkles size={13} className="text-indigo-600" />
                     {classDetailData.requires_deskripsi
-                      ? 'Status Lengkap membutuhkan Nilai Raport & Deskripsi Capaian Kompetensi terisi penuh.'
+                      ? 'Kewalian Lengkap mencakup Absensi (S/I/A), Catatan Wali Kelas & Ekskul (Prestasi dikecualikan).'
                       : 'Data disinkronkan langsung dengan jadwal ujian dan input nilai guru mapel.'}
                   </span>
                   <div className="flex items-center gap-2">
