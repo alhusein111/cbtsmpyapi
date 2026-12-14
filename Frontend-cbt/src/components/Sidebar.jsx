@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import { useSettings } from '../context/SettingsContext';
+import api from '../api/axiosConfig';
 import {
   LayoutDashboard,
   Users,
@@ -44,6 +45,9 @@ const Sidebar = ({ isOpen, onClose }) => {
     ? String(userRole).replace(/['"]/g, '').toLowerCase()
     : 'tidak_diketahui';
 
+  // State status wali kelas khusus untuk role guru
+  const [isWaliKelas, setIsWaliKelas] = useState(false);
+
   // State buka/tutup dropdown E-Raport (otomatis terbuka jika URL diawali /raport)
   const [isRaportOpen, setIsRaportOpen] = useState(
     location.pathname.startsWith('/raport')
@@ -54,6 +58,38 @@ const Sidebar = ({ isOpen, onClose }) => {
       setIsRaportOpen(true);
     }
   }, [location.pathname]);
+
+  // Cek apakah guru yang login merupakan Wali Kelas di tahun ajaran aktif
+  useEffect(() => {
+    let isMounted = true;
+
+    const checkWaliKelasStatus = async () => {
+      if (finalRole !== 'guru') {
+        setIsWaliKelas(false);
+        return;
+      }
+
+      try {
+        const activeYearId = localStorage.getItem('activeYearId');
+        const res = await api.get('/api/homeroom/my-classes', {
+          params: activeYearId ? { academic_year_id: activeYearId } : {}
+        });
+
+        if (isMounted && res.data?.success) {
+          const classes = res.data.classes || [];
+          setIsWaliKelas(classes.length > 0);
+        }
+      } catch (error) {
+        console.error('Gagal memeriksa status wali kelas:', error);
+        if (isMounted) setIsWaliKelas(false);
+      }
+    };
+
+    checkWaliKelasStatus();
+    return () => {
+      isMounted = false;
+    };
+  }, [finalRole]);
 
   const menuItems = [
     {
@@ -127,24 +163,28 @@ const Sidebar = ({ isOpen, onClose }) => {
           icon: HeartHandshake,
           path: '/raport/kewalian',
           roles: ['admin', 'guru'],
+          waliKelasOnlyForGuru: true,
         },
         {
           name: 'Leger / DKN Kelas',
           icon: Table,
           path: '/raport/leger',
           roles: ['admin', 'guru', 'kepala_sekolah'],
+          waliKelasOnlyForGuru: true,
         },
         {
           name: 'Cetak Raport',
           icon: Printer,
           path: '/raport/cetak',
           roles: ['admin', 'guru', 'kepala_sekolah'],
+          waliKelasOnlyForGuru: true,
         },
         {
           name: 'Monitoring Progress',
           icon: CheckSquare,
           path: '/raport/monitoring',
-          roles: ['admin', 'kepala_sekolah'],
+          roles: ['admin', 'kepala_sekolah', 'guru'],
+          waliKelasOnlyForGuru: true,
         },
       ],
     },
@@ -170,9 +210,15 @@ const Sidebar = ({ isOpen, onClose }) => {
       if (item.isParent && Array.isArray(item.children)) {
         return {
           ...item,
-          children: item.children.filter((child) =>
-            child.roles ? child.roles.includes(finalRole) : true
-          ),
+          children: item.children.filter((child) => {
+            if (child.roles && !child.roles.includes(finalRole)) {
+              return false;
+            }
+            if (finalRole === 'guru' && child.waliKelasOnlyForGuru && !isWaliKelas) {
+              return false;
+            }
+            return true;
+          }),
         };
       }
       return item;
@@ -205,9 +251,7 @@ const Sidebar = ({ isOpen, onClose }) => {
         md:translate-x-0
       `}
     >
-      {/* =====================================================
-          HEADER / LOGO SEKOLAH
-      ===================================================== */}
+      {/* HEADER / LOGO SEKOLAH */}
       <div className="flex items-center gap-3 border-b border-outline-variant p-4">
         {settings?.logo_sekolah ? (
           <img
@@ -233,15 +277,12 @@ const Sidebar = ({ isOpen, onClose }) => {
         </div>
       </div>
 
-      {/* =====================================================
-          NAVIGATION
-      ===================================================== */}
+      {/* NAVIGATION */}
       <div className="min-h-0 flex-1 overflow-y-auto py-4">
         <ul className="space-y-1 px-3">
           {filteredMenuItems.map((item) => {
             const Icon = item.icon;
 
-            // RENDER MENU PARENT DENGAN SUBMENU (E-RAPORT)
             if (item.isParent) {
               return (
                 <li key={item.name} className="space-y-1">
@@ -283,7 +324,6 @@ const Sidebar = ({ isOpen, onClose }) => {
                         const ChildIcon = child.icon;
                         return (
                           <li key={child.name} className="relative">
-                            {/* Garis penghubung horizontal tree */}
                             <span className="absolute -left-2 top-1/2 w-2.5 border-t-2 border-slate-200" />
                             <NavLink
                               to={child.path}
@@ -320,7 +360,6 @@ const Sidebar = ({ isOpen, onClose }) => {
               );
             }
 
-            // RENDER MENU TUNGGAL STANDAR
             return (
               <li key={item.name}>
                 <NavLink

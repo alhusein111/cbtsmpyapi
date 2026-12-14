@@ -2,23 +2,23 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
+const fs = require('fs');
 
-// 1. IMPORT CONTROLLER (Tambahkan getActiveSettings & setActiveExamType)
-const { 
-    getKkmSettings, 
-    saveKkmSetting, 
+const {
+    getKkmSettings,
+    saveKkmSetting,
     updateKkmSetting,
     deleteKkmSetting,
-    getHomeroomTeachers, 
+    getHomeroomTeachers,
     saveHomeroomTeacher,
-    getGlobalSettings, 
-    saveGlobalSettings, 
-    getReportDates, 
-    saveReportDate, 
-    updateReportDate, 
+    getGlobalSettings,
+    saveGlobalSettings,
+    getReportDates,
+    saveReportDate,
+    updateReportDate,
     deleteReportDate,
-    getActiveSettings,   // 👈 TAMBAHAN BARU
-    setActiveExamType    // 👈 TAMBAHAN BARU
+    getActiveSettings,
+    setActiveExamType
 } = require('../controllers/settingsController');
 
 const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
@@ -26,29 +26,55 @@ const { verifyToken, checkRole } = require('../middlewares/authMiddleware');
 // ==========================================
 // ⚙️ KONFIGURASI MULTER UNTUK UPLOAD LOGO
 // ==========================================
+const uploadDir = 'public/uploads/logos/';
+if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
+}
+
+const allowedMimeTypes = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+const allowedExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
 const storage = multer.diskStorage({
     destination: function (req, file, cb) {
-        cb(null, 'public/uploads/logos/'); 
+        cb(null, uploadDir);
     },
     filename: function (req, file, cb) {
-        cb(null, 'logo-' + Date.now() + path.extname(file.originalname));
+        const ext = path.extname(file.originalname).toLowerCase();
+        cb(null, 'logo-' + Date.now() + ext);
     }
 });
-const upload = multer({ storage: storage });
+
+const upload = multer({
+    storage,
+    limits: { fileSize: 2 * 1024 * 1024 }, // Maksimal 2 MB
+    fileFilter: function (req, file, cb) {
+        const ext = path.extname(file.originalname).toLowerCase();
+        if (allowedMimeTypes.has(file.mimetype) && allowedExtensions.has(ext)) {
+            return cb(null, true);
+        }
+        cb(new Error('Format logo tidak didukung. Gunakan file PNG, JPG, JPEG, atau WEBP (maks. 2 MB).'));
+    }
+});
+
+const handleLogoUpload = (req, res, next) => {
+    upload.single('logo_sekolah')(req, res, (err) => {
+        if (err) {
+            return res.status(400).json({ success: false, message: err.message });
+        }
+        next();
+    });
+};
 
 // ==========================================
 // 🏫 ROUTE PENGATURAN GLOBAL (SEKOLAH & KEPSEK)
 // ==========================================
-router.get('/', getGlobalSettings); 
-router.post('/', verifyToken, checkRole('admin'), upload.single('logo_sekolah'), saveGlobalSettings);
+router.get('/', getGlobalSettings);
+router.post('/', verifyToken, checkRole('admin'), handleLogoUpload, saveGlobalSettings);
 
 // ==========================================
-// 🎯 ROUTE PENGATURAN AKTIF & TIPE UJIAN (BARU)
+// 🎯 ROUTE PENGATURAN AKTIF & TIPE UJIAN
 // ==========================================
-// Get status aktif (Tahun Ajaran & Tipe Ujian Aktif) - Dipakai untuk Default Filter Frontend
 router.get('/aktif', verifyToken, getActiveSettings);
-
-// Set Tipe Ujian Aktif (Hanya bisa dilakukan oleh Admin)
 router.put('/ujian/:id/aktif', verifyToken, checkRole('admin'), setActiveExamType);
 
 // ==========================================

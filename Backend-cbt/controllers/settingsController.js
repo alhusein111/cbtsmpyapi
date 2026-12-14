@@ -20,20 +20,22 @@ const getKkmSettings = async (req, res) => {
 
 // 2. CREATE & BULK UPDATE (Upsert untuk nyimpan dari form sekaligus)
 const saveKkmSetting = async (req, res) => {
-    const { grade_level, kkm_value, academic_year_id } = req.body; 
+    const { grade_level, kkm_value, academic_year_id } = req.body;
     try {
         const [existing] = await db.query(
-            'SELECT id FROM kkm_settings WHERE grade_level = ? AND academic_year_id = ?', 
+            'SELECT id FROM kkm_settings WHERE grade_level = ? AND academic_year_id = ?',
             [grade_level, academic_year_id]
         );
 
         if (existing.length > 0) {
             await db.query('UPDATE kkm_settings SET kkm_value = ? WHERE id = ?', [kkm_value, existing[0].id]);
         } else {
-            await db.query('INSERT INTO kkm_settings (grade_level, kkm_value, academic_year_id) VALUES (?, ?, ?)', 
-            [grade_level, kkm_value, academic_year_id]);
+            await db.query(
+                'INSERT INTO kkm_settings (grade_level, kkm_value, academic_year_id) VALUES (?, ?, ?)',
+                [grade_level, kkm_value, academic_year_id]
+            );
         }
-        
+
         res.json({ success: true, message: 'Data KKM berhasil disimpan!' });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
@@ -175,7 +177,7 @@ const getHomeroomTeachers = async (req, res) => {
             JOIN classes c ON ht.class_id = c.id
             JOIN users_staff t ON ht.teacher_id = t.id
         `;
-        let params = [];
+        const params = [];
 
         if (academic_year_id) {
             query += ' WHERE ht.academic_year_id = ?';
@@ -222,22 +224,37 @@ const saveHomeroomTeacher = async (req, res) => {
 };
 
 // ==========================================
-// 📝 TIPE UJIAN (SET AKTIF)
+// 📝 TIPE UJIAN (SET AKTIF - ATOMIC TRANSACTION)
 // ==========================================
 
 // Set Tipe Ujian Aktif (Hanya 1 yang bisa aktif)
 const setActiveExamType = async (req, res) => {
     const { id } = req.params;
+    let connection;
     try {
-        // Reset semua tipe ujian menjadi nonaktif (is_active = 0)
-        await db.query('UPDATE exam_types SET is_active = 0');
+        connection = await db.getConnection();
+        await connection.beginTransaction();
 
-        // Set tipe ujian yang dipilih menjadi aktif (is_active = 1)
-        await db.query('UPDATE exam_types SET is_active = 1 WHERE id = ?', [id]);
+        const [target] = await connection.query('SELECT id FROM exam_types WHERE id = ? LIMIT 1', [id]);
+        if (target.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: 'Tipe ujian tidak ditemukan.' });
+        }
 
+        await connection.query('UPDATE exam_types SET is_active = 0');
+        await connection.query('UPDATE exam_types SET is_active = 1 WHERE id = ?', [id]);
+
+        await connection.commit();
         res.json({ success: true, message: 'Tipe ujian aktif berhasil diperbarui!' });
     } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 };
 
@@ -248,12 +265,10 @@ const setActiveExamType = async (req, res) => {
 // Ambil Status Aktif Saat Ini (Tahun Ajaran & Tipe Ujian) untuk Default Filter Frontend
 const getActiveSettings = async (req, res) => {
     try {
-        // 1. Ambil Tahun Ajaran Aktif
         const [yearRows] = await db.query(
             'SELECT id, tahun_pelajaran, semester FROM academic_years WHERE is_active = 1 LIMIT 1'
         );
 
-        // 2. Ambil Tipe Ujian Aktif
         const [examRows] = await db.query(
             'SELECT id, kode_ujian, nama_ujian FROM exam_types WHERE is_active = 1 LIMIT 1'
         );
@@ -274,7 +289,7 @@ const getActiveSettings = async (req, res) => {
             }
         });
     } catch (error) {
-        console.error("Error di getActiveSettings:", error);
+        console.error('Error di getActiveSettings:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -288,21 +303,21 @@ const getGlobalSettings = async (req, res) => {
         });
 
         const [yearRows] = await db.query('SELECT id, tahun_pelajaran, semester FROM academic_years WHERE is_active = 1 LIMIT 1');
-        
-        const activeYearText = yearRows.length > 0 
-            ? `${yearRows[0].tahun_pelajaran} (Semester ${yearRows[0].semester})` 
+
+        const activeYearText = yearRows.length > 0
+            ? `${yearRows[0].tahun_pelajaran} (Semester ${yearRows[0].semester})`
             : 'Belum ada tahun ajaran aktif';
-            
+
         const activeYearId = yearRows.length > 0 ? yearRows[0].id : null;
 
-        res.json({ 
-            success: true, 
-            data: settings, 
+        res.json({
+            success: true,
+            data: settings,
             activeYear: activeYearText,
-            activeYearId: activeYearId 
+            activeYearId: activeYearId
         });
     } catch (error) {
-        console.error("Error di getGlobalSettings:", error);
+        console.error('Error di getGlobalSettings:', error);
         res.status(500).json({ success: false, message: error.message });
     }
 };
@@ -310,7 +325,7 @@ const getGlobalSettings = async (req, res) => {
 const saveGlobalSettings = async (req, res) => {
     try {
         const { nama_sekolah, alamat_sekolah, kepala_sekolah_nama, kepala_sekolah_nip } = req.body;
-        
+
         const updates = {
             nama_sekolah,
             alamat_sekolah,
@@ -319,7 +334,7 @@ const saveGlobalSettings = async (req, res) => {
         };
 
         if (req.file) {
-            updates.logo_sekolah = req.file.filename; 
+            updates.logo_sekolah = req.file.filename;
         }
 
         for (const [key, value] of Object.entries(updates)) {
@@ -347,10 +362,10 @@ module.exports = {
     getHomeroomTeachers,
     saveHomeroomTeacher,
     getGlobalSettings,
-    saveGlobalSettings, 
-    getReportDates, 
-    saveReportDate, 
-    updateReportDate, 
+    saveGlobalSettings,
+    getReportDates,
+    saveReportDate,
+    updateReportDate,
     deleteReportDate,
     setActiveExamType,
     getActiveSettings

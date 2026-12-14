@@ -195,7 +195,7 @@ const ManajemenKelasMapel = () => {
   const currentItems = filteredData.slice(startIndex, startIndex + limit);
 
   return (
-    <div className="p-6 space-y-6 bg-slate-50 min-h-screen pb-10">
+    <div className="w-full font-sans text-slate-800">
       
       {/* ===================================== */}
       {/* HEADER DENGAN INFO TAHUN AJARAN       */}

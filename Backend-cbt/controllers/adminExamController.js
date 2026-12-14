@@ -19,13 +19,11 @@ const getCurrentTokens = async (req, res) => {
 const resetSiswaUjian = async (req, res) => {
     const { student_exam_id } = req.body; 
 
-    // ✅ VALIDASI: Pastikan ID terkirim
     if (!student_exam_id) {
         return res.status(400).json({ success: false, message: 'ID Ujian tidak ditemukan di request.' });
     }
 
     try {
-        // 1. Cari ID siswa BERIKUT NAMA berdasarkan ujian yang terkunci
         const [examRows] = await db.query(`
             SELECT se.siswa_id, u.nama 
             FROM student_exams se 
@@ -38,35 +36,30 @@ const resetSiswaUjian = async (req, res) => {
         }
 
         const siswaId = examRows[0].siswa_id;
-        const namaSiswa = examRows[0].nama; // ✅ DAPATKAN NAMA
+        const namaSiswa = examRows[0].nama;
 
-        // 2. Buka Kunci & Paksa Logout
         await db.query(
             'UPDATE users_siswa SET is_locked = 0, is_login = 0, device_id = NULL WHERE id = ?', 
             [siswaId]
         );
 
-        // 3. Reset Status Ujian jadi 'Login'
         await db.query(
             `UPDATE student_exams SET status = 'Login' WHERE id = ?`, 
             [student_exam_id]
         );
 
-        // ✅ TAMBAHAN: Catat ke tabel exam_logs menggunakan NAMA
         const logText = `Admin membuka kunci ujian (Reset Sesi) untuk [${namaSiswa}]`;
         await db.query(
             `INSERT INTO exam_logs (siswa_id, event, detail, created_at) VALUES (?, 'ADMIN_ACTION', ?, NOW())`,
             [siswaId, logText]
         );
 
-        // 4. Trigger Socket ke Frontend
         const io = req.app.get('io');
         if (io) {
             io.emit(`force_logout:${siswaId}`); 
             io.emit('peserta:update', { id: siswaId, status: 'Login' }); 
             io.emit('stats:refresh');
 
-            // ✅ Kirim log nama ini ke Command Center
             io.to('staff_room').emit('staff:log_new', {
                 type: 'ADMIN_ACTION',
                 text: logText,
@@ -81,7 +74,6 @@ const resetSiswaUjian = async (req, res) => {
         });
         
     } catch (error) {
-        // ✅ PERBAIKAN: Console log agar mudah di-debug jika terjadi error di server
         console.error('❌ Error di resetSiswaUjian:', error);
         res.status(500).json({ success: false, message: 'Terjadi kesalahan pada server saat membuka kunci.' });
     }
@@ -89,13 +81,12 @@ const resetSiswaUjian = async (req, res) => {
 
 const resetLoginDevice = async (req, res) => {
     try {
-        const { id } = req.body; // Ini adalah siswa_id
+        const { id } = req.body;
 
         if (!id) {
             return res.status(400).json({ success: false, message: 'ID Siswa diperlukan.' });
         }
 
-        // Kosongkan device_id, set is_login = 0, is_locked = 0
         const [result] = await db.query(
             'UPDATE users_siswa SET device_id = NULL, is_login = 0, is_locked = 0 WHERE id = ?',
             [id]
@@ -105,7 +96,6 @@ const resetLoginDevice = async (req, res) => {
             return res.status(404).json({ success: false, message: 'Siswa tidak ditemukan.' });
         }
 
-        // (Opsional) Emit socket biar siswa langsung ter-logout dari device lamanya
         const io = req.app.get('io');
         if (io) {
             io.emit(`force_logout:${id}`);
@@ -118,14 +108,11 @@ const resetLoginDevice = async (req, res) => {
     }
 };
 
-
 // --- API DASHBOARD ADMIN ---
 const getDashboardAdmin = async (req, res) => {
     try {
-        // ✅ 1. Panggil Helper Statistik
         const dashboardData = await getDashboardStats(db);
 
-        // ✅ 2. Query tambahan khusus halaman ini (Grafik Batang Nilai)
         const [barData] = await db.query(`
             SELECT m.nama_mapel AS mapel, ROUND(IFNULL(AVG(se.nilai_akhir), 0), 2) AS nilai
             FROM student_exams se
@@ -161,7 +148,6 @@ const forceFinishUjian = async (req, res) => {
     const connection = await db.getConnection();
 
     try {
-        // 1. Cek Sesi Ujian Siswa
         const [examSession] = await connection.query(
             `SELECT se.*, e.id AS exam_id 
              FROM student_exams se 
@@ -180,7 +166,6 @@ const forceFinishUjian = async (req, res) => {
 
         await connection.beginTransaction();
 
-        // 2. Ambil Lembar Jawaban & Detail Soal
         const [dataPenilaian] = await connection.query(`
             SELECT sa.id AS answer_id, sa.question_id, sa.opsi_id AS jawaban_siswa_pg, sa.jawaban_matching AS jawaban_siswa_mj,
                    q.tipe_soal AS question_type, q.bobot
@@ -192,14 +177,13 @@ const forceFinishUjian = async (req, res) => {
         let totalPoinSiswa = 0;
         let totalPoinMaksimal = 0;
 
-        // 3. Kalkulasi Nilai per Soal (Persis seperti studentExamController.js)
         for (const item of dataPenilaian) {
             let poinSoal = 0;
             const bobot = item.bobot || 1; 
             totalPoinMaksimal += bobot;
             const type = item.question_type ? item.question_type.toLowerCase() : '';
+            const isEssay = ['essay', 'uraian'].includes(type);
 
-            // --- A. OPSI PILIHAN GANDA / BENAR SALAH ---
             if (['pg', 'bs', 'pilihan_ganda', 'benar_salah'].includes(type)) {
                 const [kunciPG] = await connection.query(
                     'SELECT id FROM question_options WHERE question_id = ? AND is_correct = 1 LIMIT 1', 
@@ -211,7 +195,6 @@ const forceFinishUjian = async (req, res) => {
                     poinSoal = bobot;
                 }
             } 
-            // --- B. OPSI MENJODOHKAN (MATCHING) ---
             else if (['mj', 'menjodohkan', 'matching'].includes(type)) {
                 const [kunciMJ] = await connection.query(
                     'SELECT kunci_kiri, kunci_kanan FROM question_matchings WHERE question_id = ?', 
@@ -220,7 +203,7 @@ const forceFinishUjian = async (req, res) => {
                 
                 try {
                     const strip = (str) => str ? String(str).replace(/<[^>]*>?/gm, '').trim() : '';
-                    const kunciArray = kunciMJ.map(k => `\({strip(k.kunci_kiri)}:\){strip(k.kunci_kanan)}`);
+                    const kunciArray = kunciMJ.map(k => `${strip(k.kunci_kiri)}:${strip(k.kunci_kanan)}`);
                     
                     const jawabanSiswaStr = item.jawaban_siswa_mj ? String(item.jawaban_siswa_mj) : '';
                     if (jawabanSiswaStr) {
@@ -240,8 +223,8 @@ const forceFinishUjian = async (req, res) => {
                 }
             }
 
-            // Update poin per butir soal
-            const isCorrect = poinSoal === bobot ? 1 : 0;
+            // Jika ESSAY, is_correct diset NULL agar terdeteksi "Belum Dikoreksi"
+            const isCorrect = isEssay ? null : (poinSoal === bobot ? 1 : 0);
             await connection.query(
                 'UPDATE student_answers SET is_correct = ?, score = ? WHERE id = ?', 
                 [isCorrect, poinSoal, item.answer_id]
@@ -250,11 +233,9 @@ const forceFinishUjian = async (req, res) => {
             totalPoinSiswa += poinSoal;
         }
 
-        // 4. Hitung Nilai Akhir & Struk Receipt
         let nilaiAkhir = totalPoinMaksimal > 0 ? (totalPoinSiswa / totalPoinMaksimal) * 100 : 0;
         const receiptCode = 'RCP-' + Date.now() + Math.floor(Math.random() * 1000);
 
-        // 5. Update Status Ujian menjadi 'Selesai'
         await connection.query(
             `UPDATE student_exams 
              SET status = 'Selesai', waktu_selesai_pengerjaan = NOW(), nilai_akhir = ?, receipt_code = ? 
@@ -264,7 +245,6 @@ const forceFinishUjian = async (req, res) => {
 
         await connection.commit();
 
-        // 6. Ambil Nama Siswa & Catat ke Exam Logs
         const [siswaRows] = await connection.query('SELECT nama FROM users_siswa WHERE id = ?', [siswa_id]);
         const namaSiswa = siswaRows.length > 0 ? siswaRows[0].nama : 'Siswa';
         
@@ -272,19 +252,16 @@ const forceFinishUjian = async (req, res) => {
             siswa_id, 
             examSession[0].exam_id, 
             'ADMIN_ACTION', 
-            `Ujian dihentikan paksa oleh Admin (Siswa: \({namaSiswa} | Nilai:\){nilaiAkhir.toFixed(2)})`
+            `Ujian dihentikan paksa oleh Admin (Siswa: ${namaSiswa} | Nilai: ${nilaiAkhir.toFixed(2)})`
         );
 
-        // 7. Socket.io Events
         const io = req.app.get('io');
         if (io) {
-            // A. Tendang/Selesaikan UI Siswa secara realtime
             io.emit('exam:force_finished', { 
                 siswa_id: siswa_id, 
                 student_exam_id: student_exam_id 
             }); 
 
-            // B. Update Dashboard & Live Monitoring Admin
             const dashboardData = await getDashboardStats(connection);
             if (dashboardData) {
                 io.emit('dashboard:update', dashboardData);
@@ -311,7 +288,7 @@ const forceFinishUjian = async (req, res) => {
 
         return res.json({ 
             success: true, 
-            message: `Ujian \({namaSiswa} berhasil dihentikan secara paksa. Nilai (\){nilaiAkhir.toFixed(2)}) berhasil tersimpan.`,
+            message: `Ujian ${namaSiswa} berhasil dihentikan secara paksa. Nilai (${nilaiAkhir.toFixed(2)}) berhasil tersimpan.`,
             data: { nilai_akhir: nilaiAkhir.toFixed(2), receipt_code: receiptCode }
         });
 
@@ -329,5 +306,5 @@ module.exports = {
     resetSiswaUjian, 
     getDashboardAdmin,
     resetLoginDevice,
-    forceFinishUjian // 🔥 Tambahkan ini di sini
+    forceFinishUjian
 };

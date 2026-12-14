@@ -27,6 +27,7 @@ const getExams = async (req, res) => {
                 e.exam_type_id,
                 e.guru_id,
                 ay.tahun_pelajaran, 
+                et.kode_ujian,
                 et.nama_ujian, 
                 s.nama_mapel, 
                 (SELECT GROUP_CONCAT(nama_kelas SEPARATOR ', ') 
@@ -52,7 +53,6 @@ const getExams = async (req, res) => {
         let params = [];
         let whereClauses = [];
 
-        // Filter guru utama ATAU guru pengampu tambahan di exam_teachers
         if (userRole === 'guru') {
             whereClauses.push(`(e.guru_id = ? OR EXISTS (SELECT 1 FROM exam_teachers ext WHERE ext.exam_id = e.id AND ext.teacher_id = ?))`);
             params.push(userId, userId);
@@ -71,7 +71,6 @@ const getExams = async (req, res) => {
 
         const [data] = await db.query(query, params);
 
-        // Ambil detail pemetaan guru per ujian
         const examIds = data.map(d => d.id);
         let teacherMap = {};
         if (examIds.length > 0) {
@@ -109,14 +108,33 @@ const getExams = async (req, res) => {
     }
 };
 
-// [READ SINGLE] Mengambil satu ujian beserta info Mapel & Multi-Guru
+// [READ SINGLE] Mengambil satu ujian beserta info Mapel, Tahun Ajaran, Kelas & Multi-Guru
 const getExamById = async (req, res) => {
     try {
         const { id } = req.params;
         const query = `
-            SELECT e.*, s.nama_mapel 
+            SELECT 
+                e.*, 
+                s.nama_mapel,
+                ay.tahun_pelajaran,
+                ay.semester,
+                et.kode_ujian,
+                et.nama_ujian,
+                (SELECT GROUP_CONCAT(nama_kelas SEPARATOR ', ') 
+                 FROM classes 
+                 WHERE JSON_CONTAINS(e.kelas_peserta, CAST(classes.id AS CHAR))) AS nama_kelas,
+                COALESCE(
+                    (SELECT GROUP_CONCAT(DISTINCT st.nama_lengkap SEPARATOR ', ')
+                     FROM exam_teachers ext
+                     JOIN users_staff st ON ext.teacher_id = st.id
+                     WHERE ext.exam_id = e.id),
+                    u.nama_lengkap
+                ) AS nama_guru
             FROM exams e
             LEFT JOIN subjects s ON e.subject_id = s.id
+            LEFT JOIN academic_years ay ON e.academic_year_id = ay.id
+            LEFT JOIN exam_types et ON e.exam_type_id = et.id
+            LEFT JOIN users_staff u ON e.guru_id = u.id
             WHERE e.id = ?
         `;
         const [exams] = await db.query(query, [id]);
@@ -268,6 +286,67 @@ const updateExam = async (req, res) => {
     }
 };
 
+// [BULK UPDATE] Pengaturan Jadwal Ujian Otomatis / Massal
+const bulkUpdateSchedule = async (req, res) => {
+    const connection = await db.getConnection();
+    try {
+        const { schedules } = req.body;
+
+        if (!Array.isArray(schedules) || schedules.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: 'Daftar jadwal ujian yang akan diperbarui tidak boleh kosong.'
+            });
+        }
+
+        await connection.beginTransaction();
+
+        let updatedCount = 0;
+        for (const item of schedules) {
+            if (!item.id || !item.tanggal_ujian || !item.waktu_mulai || !item.waktu_selesai) {
+                await connection.rollback();
+                return res.status(400).json({
+                    success: false,
+                    message: 'Setiap item jadwal wajib memiliki id, tanggal_ujian, waktu_mulai, dan waktu_selesai.'
+                });
+            }
+
+            const [result] = await connection.query(
+                `UPDATE exams 
+                 SET tanggal_ujian = ?, 
+                     waktu_mulai = ?, 
+                     waktu_selesai = ?, 
+                     durasi = COALESCE(?, durasi), 
+                     min_work_time = COALESCE(?, min_work_time),
+                     is_active = COALESCE(?, is_active)
+                 WHERE id = ?`,
+                [
+                    item.tanggal_ujian,
+                    item.waktu_mulai,
+                    item.waktu_selesai,
+                    item.durasi !== undefined && item.durasi !== null ? Number(item.durasi) : null,
+                    item.min_work_time !== undefined && item.min_work_time !== null ? Number(item.min_work_time) : null,
+                    item.is_active !== undefined && item.is_active !== null ? Number(item.is_active) : null,
+                    Number(item.id)
+                ]
+            );
+            updatedCount += result.affectedRows;
+        }
+
+        await connection.commit();
+        res.json({
+            success: true,
+            message: `${updatedCount} jadwal ujian berhasil diperbarui secara otomatis!`,
+            updated_count: updatedCount
+        });
+    } catch (error) {
+        await connection.rollback();
+        res.status(500).json({ success: false, message: 'Gagal memperbarui jadwal massal: ' + error.message });
+    } finally {
+        connection.release();
+    }
+};
+
 // [DELETE] Hapus Ujian dan Soal Terafiliasi
 const deleteExam = async (req, res) => {
     const connection = await db.getConnection();
@@ -343,6 +422,7 @@ module.exports = {
     getExamById,
     createExam,
     updateExam,
+    bulkUpdateSchedule,
     deleteExam,
     exportNilaiExcel
 };

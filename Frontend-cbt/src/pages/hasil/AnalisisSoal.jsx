@@ -15,6 +15,7 @@ import {
   ChevronUp,
   Search,
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Loader2,
   BookOpen,
@@ -26,6 +27,7 @@ import {
   Table2,
   ListChecks,
   Eye,
+  FileText,
   X
 } from 'lucide-react';
 import XLSX from 'xlsx-js-style';
@@ -282,7 +284,9 @@ const AnalisisSoal = () => {
     }
     const allOpen = {};
     analysisData.butir_soal.forEach((item) => {
-      allOpen[item.question_id] = true;
+      if ((item.opsi_analisis && item.opsi_analisis.length > 0) || item.tipe_soal === 'ESSAY') {
+        allOpen[item.question_id] = true;
+      }
     });
     setExpandedRows(allOpen);
   };
@@ -361,6 +365,11 @@ const AnalisisSoal = () => {
     return found ? `Kelas ${found.nama_kelas}` : 'Kelas Terpilih';
   };
 
+  const stat = analysisData?.statistik_kelas;
+  const hasEssay = Boolean(stat?.has_essay || (stat?.ringkasan_kualitas?.jumlah_essay || 0) > 0);
+  const ungradedEssayCount = Number(stat?.siswa_belum_dikoreksi_essay || 0);
+  const reliabilitasLabel = stat?.reliabilitas_ujian?.metode || 'KR-20';
+
   // ==========================================================================
   // EXPORT KE EXCEL (.XLSX) — 9 SHEET LENGKAP DENGAN WARNA, BORDER & RUMUS
   // ==========================================================================
@@ -370,7 +379,6 @@ const AnalisisSoal = () => {
       return;
     }
 
-    const stat = analysisData.statistik_kelas;
     const soalList = analysisData.butir_soal || [];
     const siswaList = analysisData.matriks_siswa || [];
     const namaKelasLabel = getNamaKelasTerpilih();
@@ -560,9 +568,22 @@ const AnalisisSoal = () => {
       ['Rata-Rata Nilai Kelas (Mean)', stat.rata_rata_nilai],
       ['Nilai Tertinggi / Terendah', `${stat.nilai_tertinggi ?? '-'} / ${stat.nilai_terendah ?? '-'}`],
       ['Varians Total (S²t) & Standar Deviasi (SD)', `Varians: ${stat.varians_total ?? '-'} | SD: ${stat.standar_deviasi}`],
-      ['Koefisien Reliabilitas (KR-20)', `${stat.reliabilitas_ujian?.kr_20} — ${stat.reliabilitas_ujian?.kategori}`],
-      ['Komposisi Tipe Soal', `Total: ${stat.ringkasan_kualitas?.total_soal} (PG: ${stat.ringkasan_kualitas?.jumlah_pg ?? 0}, BS: ${stat.ringkasan_kualitas?.jumlah_bs ?? 0}, MJ: ${stat.ringkasan_kualitas?.jumlah_mj ?? 0})`],
-      ['Validitas Butir (r_pbi >= 0.30)', `Valid: ${stat.ringkasan_kualitas?.valid} Soal | Tidak Valid: ${stat.ringkasan_kualitas?.tidak_valid} Soal`],
+      [`Koefisien Reliabilitas (${reliabilitasLabel})`, `${stat.reliabilitas_ujian?.kr_20} — ${stat.reliabilitas_ujian?.kategori}`],
+      [
+        'Komposisi Tipe Soal',
+        `Total: ${stat.ringkasan_kualitas?.total_soal} (PG: ${stat.ringkasan_kualitas?.jumlah_pg ?? 0}, BS: ${stat.ringkasan_kualitas?.jumlah_bs ?? 0}, MJ: ${stat.ringkasan_kualitas?.jumlah_mj ?? 0}, ESSAY: ${stat.ringkasan_kualitas?.jumlah_essay ?? 0})`
+      ],
+      ...(hasEssay
+        ? [
+            [
+              'Status Koreksi Jawaban Essay',
+              ungradedEssayCount > 0
+                ? `Perhatian: Masih ada ${ungradedEssayCount} siswa belum dikoreksi (skor sementara dianggap 0)`
+                : 'Seluruh jawaban esai peserta telah dikoreksi'
+            ]
+          ]
+        : []),
+      ['Validitas Butir (>= 0.30)', `Valid: ${stat.ringkasan_kualitas?.valid} Soal | Tidak Valid: ${stat.ringkasan_kualitas?.tidak_valid} Soal`],
       ['Sebaran Tingkat Kesukaran (P)', `Sukar: ${stat.ringkasan_kualitas?.sukar} | Sedang: ${stat.ringkasan_kualitas?.sedang} | Mudah: ${stat.ringkasan_kualitas?.mudah}`],
       ['Rekomendasi Tindak Lanjut', `Pertahankan: ${stat.ringkasan_kualitas?.pertahankan ?? 0} | Revisi: ${stat.ringkasan_kualitas?.revisi ?? 0} | Buang/Ganti: ${stat.ringkasan_kualitas?.buang ?? 0}`]
     ];
@@ -571,14 +592,19 @@ const AnalisisSoal = () => {
       'RINGKASAN STATISTIK UJIAN & RELIABILITAS TES',
       ['PARAMETER EVALUASI', 'HASIL / KETERANGAN'],
       ringkasanRows,
-      [38, 65],
+      [38, 68],
       '1E1B4B',
       (rIdx, cIdx) => makeBodyStyle(rIdx, 'left', null, cIdx === 0 ? '0F172A' : '1E293B', cIdx === 0),
       [
         ['Rata-Rata (Mean / Mt)', 'Rumus: Mt = ΣXi / N | Keterangan: ΣXi = jumlah nilai seluruh peserta ujian, N = jumlah peserta yang menyelesaikan ujian.'],
         ['Standar Deviasi (SD / St)', 'Rumus: St = √[ Σ(Xi - Mt)² / N ] | Mengukur tingkat keragaman/sebaran nilai siswa dari nilai rata-rata kelas.'],
         ['Kelompok Atas & Bawah (27%)', 'Rumus: nA = nB = 27% × N | Peserta diurutkan dari nilai tertinggi ke terendah, lalu diambil 27% teratas dan 27% terbawah untuk menghitung Daya Pembeda.'],
-        ['Reliabilitas Tes (KR-20)', 'Rumus: r11 = [k / (k - 1)] × [1 - (Σ(p × q) / S²t)] | Mengukur konsistensi hasil pengukuran tes. Nilai ≥ 0,60 menunjukkan instrumen soal reliabel/konsisten.']
+        [
+          `Reliabilitas Tes (${reliabilitasLabel})`,
+          hasEssay
+            ? "Rumus Cronbach's Alpha: α = [k / (k - 1)] × [1 - (ΣS²i / S²t)] | Digunakan pada paket tes yang memuat soal Uraian/Essay."
+            : 'Rumus KR-20: r11 = [k / (k - 1)] × [1 - (Σ(p × q) / S²t)] | Mengukur konsistensi hasil pengukuran tes objektif.'
+        ]
       ]
     );
     XLSX.utils.book_append_sheet(wb, ws1, 'Ringkasan_Statistik');
@@ -596,36 +622,72 @@ const AnalisisSoal = () => {
       'Skor PG',
       'Skor BS',
       'Skor MJ',
+      ...(hasEssay ? ['Skor Essay'] : []),
       'Nilai Ujian',
       'Status KKM'
     ];
 
-    const matriksRows = siswaList.map((s, idx) => [
-      idx + 1,
-      s.nis,
-      s.nama,
-      s.kelas,
-      ...(s.jawaban_status || []),
-      s.jumlah_benar,
-      s.jumlah_salah,
-      s.skor_pg,
-      s.skor_bs,
-      s.skor_mj,
-      s.nilai_akhir,
-      s.tuntas ? 'TUNTAS' : 'REMEDIAL'
-    ]);
+    const matriksRows = siswaList.map((s, idx) => {
+      const cellValues = soalList.map((q, qIdx) => {
+        if (q.tipe_soal === 'ESSAY') {
+          const isGraded = s.jawaban_graded?.[qIdx] !== false;
+          if (!isGraded) return '?';
+          return s.jawaban_skor?.[qIdx] ?? 0;
+        }
+        return s.jawaban_status?.[qIdx] ?? 0;
+      });
+
+      return [
+        idx + 1,
+        s.nis,
+        s.nama,
+        s.kelas,
+        ...cellValues,
+        s.jumlah_benar,
+        s.jumlah_salah,
+        s.skor_pg,
+        s.skor_bs,
+        s.skor_mj,
+        ...(hasEssay ? [s.skor_essay ?? 0] : []),
+        s.nilai_akhir,
+        s.tuntas ? 'TUNTAS' : 'REMEDIAL'
+      ];
+    });
 
     const totalSoalCount = soalList.length;
-    const matriksWidths = [5, 14, 30, 11, ...Array(totalSoalCount).fill(4.5), 8, 8, 10, 10, 10, 12, 12];
+    const matriksWidths = [
+      5,
+      14,
+      30,
+      11,
+      ...Array(totalSoalCount).fill(5.5),
+      8,
+      8,
+      10,
+      10,
+      10,
+      ...(hasEssay ? [11] : []),
+      12,
+      12
+    ];
 
     const ws2 = buildStyledTableSheet(
-      'MATRIKS SKOR & JAWABAN TIAP BUTIR SOAL PER SISWA (1 = BENAR, 0 = SALAH)',
+      'MATRIKS SKOR & JAWABAN TIAP BUTIR SOAL PER SISWA',
       matriksHeaders,
       matriksRows,
       matriksWidths,
       '0F766E',
       (rIdx, cIdx, val) => {
         if (cIdx >= 4 && cIdx < 4 + totalSoalCount) {
+          const qObj = soalList[cIdx - 4];
+          if (qObj?.tipe_soal === 'ESSAY') {
+            if (val === '?') return makeBodyStyle(rIdx, 'center', 'FEF3C7', '92400E', true);
+            const numVal = Number(val || 0);
+            const maxB = Number(qObj.bobot || 1);
+            if (numVal >= maxB && maxB > 0) return makeBodyStyle(rIdx, 'center', 'DCFCE7', '166534', true);
+            if (numVal > 0) return makeBodyStyle(rIdx, 'center', 'E0F2FE', '075985', true);
+            return makeBodyStyle(rIdx, 'center', 'FEE2E2', '991B1B', true);
+          }
           return val === 1
             ? makeBodyStyle(rIdx, 'center', 'DCFCE7', '166534', true)
             : makeBodyStyle(rIdx, 'center', 'FEE2E2', '991B1B', true);
@@ -641,8 +703,11 @@ const AnalisisSoal = () => {
         return makeBodyStyle(rIdx, cIdx === 2 ? 'left' : 'center');
       },
       [
-        ['Kode Jawaban (S1..Sn)', 'Angka 1 (Hijau) = Siswa menjawab benar penuh pada butir soal tersebut | Angka 0 (Merah) = Siswa menjawab salah atau tidak menjawab.'],
-        ['Perhitungan Nilai Ujian', 'Rumus: Nilai Ujian = Skor PG + Skor BS + Skor MJ (akumulasi bobot skor dari seluruh tipe soal yang dijawab benar oleh siswa).'],
+        ['Kode Jawaban Objektif (PG/BS/MJ)', 'Angka 1 (Hijau) = Siswa menjawab benar penuh | Angka 0 (Merah) = Siswa menjawab salah atau tidak menjawab.'],
+        ...(hasEssay
+          ? [['Skor Butir Essay (S1..Sn)', 'Menampilkan perolehan skor esai siswa: Hijau = Skor Penuh, Biru = Skor Parsial, Merah = Skor 0, Kuning (?) = Belum Dikoreksi (skor sementara 0).']]
+          : []),
+        ['Perhitungan Nilai Ujian', `Rumus: Nilai Ujian = (Total Skor Diperoleh / Total Bobot Soal) × 100.`],
         ['Ketuntasan KKM', `Kriteria: Status TUNTAS jika Nilai Ujian ≥ KKM (${stat.kkm ?? 75}), dan REMEDIAL jika Nilai Ujian < KKM.`]
       ]
     );
@@ -654,32 +719,38 @@ const AnalisisSoal = () => {
       'Tipe',
       'Ringkasan Butir Soal',
       'Kunci',
-      'Benar',
-      'Salah',
+      'Benar / Rata² Skor',
+      'Salah / Bobot',
       'Indeks P',
       'Kategori Kesukaran',
       'Indeks D',
       'Kategori Daya Pembeda',
-      'Validitas (r_pbi)',
+      'Validitas (r)',
       'Status Validitas',
-      'Sebaran Pengecoh',
+      'Sebaran Pengecoh / Keterangan Rubrik',
       'Rekomendasi Tindak Lanjut'
     ];
 
     const allRows = soalList.map((item) => {
-      const sebaran =
-        item.opsi_analisis && item.opsi_analisis.length > 0
-          ? item.opsi_analisis
-              .map((o) => `${o.kode}${o.is_correct ? '*' : ''}: ${o.total_pilih} (${o.persentase}%)`)
-              .join(' | ')
-          : 'Pasangan Menjodohkan';
+      let sebaran = 'Pasangan Menjodohkan';
+      if (item.tipe_soal === 'ESSAY') {
+        const es = item.essay_analisis || {};
+        sebaran = `Rata² Skor: ${es.rata_skor ?? item.rata_skor}/${item.bobot} | Penuh: ${es.skor_penuh_count ?? 0}, Parsial: ${es.skor_parsial_count ?? 0}, Nol: ${es.skor_nol_count ?? 0}${
+          (es.belum_dikoreksi_count || 0) > 0 ? `, Belum Koreksi: ${es.belum_dikoreksi_count}` : ''
+        }`;
+      } else if (item.opsi_analisis && item.opsi_analisis.length > 0) {
+        sebaran = item.opsi_analisis
+          .map((o) => `${o.kode}${o.is_correct ? '*' : ''}: ${o.total_pilih} (${o.persentase}%)`)
+          .join(' | ');
+      }
+
       return [
         item.nomor_soal,
         item.tipe_soal,
         item.teks_soal,
         item.kunci_jawaban,
-        item.jumlah_benar,
-        item.jumlah_salah,
+        item.tipe_soal === 'ESSAY' ? `Rata² ${item.rata_skor}` : item.jumlah_benar,
+        item.tipe_soal === 'ESSAY' ? `Max ${item.bobot}` : item.jumlah_salah,
         item.kesukaran?.indeks,
         item.kesukaran?.kategori,
         item.daya_pembeda?.indeks,
@@ -695,7 +766,7 @@ const AnalisisSoal = () => {
       'ANALISIS KESELURUHAN BUTIR SOAL',
       allHeaders,
       allRows,
-      [6, 7, 44, 10, 8, 8, 10, 17, 10, 19, 14, 15, 38, 24],
+      [6, 8, 44, 13, 14, 12, 10, 17, 10, 19, 13, 15, 42, 24],
       '1D4ED8',
       (rIdx, cIdx, val) => {
         if (cIdx === allHeaders.length - 1) {
@@ -707,19 +778,20 @@ const AnalisisSoal = () => {
         return makeBodyStyle(rIdx, cIdx === 2 || cIdx === 12 ? 'left' : 'center');
       },
       [
-        ['1. Tingkat Kesukaran (P)', 'Rumus: P = B / N (untuk MJ: P = ΣSi / (N × Bobot)) | Kriteria: < 0,30 = Sukar | 0,30 – 0,70 = Sedang (Ideal) | > 0,70 = Mudah.'],
-        ['2. Daya Pembeda (D)', 'Rumus: D = PA - PB = (BA / nA) - (BB / nB) | Kriteria: ≥ 0,40 = Sangat Baik | 0,30–0,39 = Baik | 0,20–0,29 = Cukup | 0,01–0,19 = Jelek | ≤ 0 = Revisi Total.'],
-        ['3. Validitas Butir (r_pbi)', 'Rumus: r_pbi = [(Mp - Mt) / St] × √(p / q) | Kriteria: r_pbi ≥ 0,30 = Valid (sejalan dengan skor total) | r_pbi < 0,30 = Tidak Valid.'],
-        ['4. Aturan Tindak Lanjut', 'Pertahankan (Bank Soal): D ≥ 0,20 dan r_pbi ≥ 0,30 | Buang / Ganti Soal: D ≤ 0 atau r_pbi < 0,15 | Revisi Soal / Pengecoh: di luar kedua kriteria tersebut.']
+        ['1. Tingkat Kesukaran (P)', 'PG & BS: P = B / N | Essay & MJ: P = ΣSi / (N × Bobot) | Kriteria: < 0,30 = Sukar | 0,30 – 0,70 = Sedang (Ideal) | > 0,70 = Mudah.'],
+        ['2. Daya Pembeda (D)', 'PG & BS: D = PA - PB = (BA / nA) - (BB / nB) | Essay: D = (Rata² Atas - Rata² Bawah) / Bobot | Kriteria: ≥ 0,40 = Sangat Baik | 0,30–0,39 = Baik | 0,20–0,29 = Cukup | 0,01–0,19 = Jelek | ≤ 0 = Revisi Total.'],
+        ['3. Validitas Butir (r)', 'PG & BS menggunakan Point-Biserial (r_pbi); Essay menggunakan Korelasi Product-Moment Pearson (r_xy) antara skor soal dan nilai total | Kriteria: r ≥ 0,30 = Valid.'],
+        ['4. Aturan Tindak Lanjut', 'Pertahankan (Bank Soal): D ≥ 0,20 dan r ≥ 0,30 | Buang / Ganti Soal: D ≤ 0 atau r < 0,15 | Revisi Soal / Pengecoh / Rubrik: di luar kedua kriteria tersebut.']
       ]
     );
     XLSX.utils.book_append_sheet(wb, ws3, 'Analisis_Keseluruhan');
 
-    // SHEET 4: ANALISIS PER TIPE SOAL
+    // SHEET 4: ANALISIS PER TIPE SOAL (PG, BS, MJ, ESSAY)
     const tipeGroups = [
       { kode: 'PG', label: 'PILIHAN GANDA (PG)' },
       { kode: 'BS', label: 'BENAR / SALAH (BS)' },
-      { kode: 'MJ', label: 'MENJODOHKAN (MJ)' }
+      { kode: 'MJ', label: 'MENJODOHKAN (MJ)' },
+      { kode: 'ESSAY', label: 'URAIAN / ESSAY' }
     ];
 
     const groupedRows = [];
@@ -732,8 +804,8 @@ const AnalisisSoal = () => {
           item.teks_soal,
           item.kunci_jawaban,
           item.bobot,
-          item.jumlah_benar,
-          item.jumlah_salah,
+          item.tipe_soal === 'ESSAY' ? `Rata² ${item.rata_skor}` : item.jumlah_benar,
+          item.tipe_soal === 'ESSAY' ? '-' : item.jumlah_salah,
           item.kesukaran?.indeks,
           item.daya_pembeda?.indeks,
           item.validitas?.r_pbi,
@@ -743,18 +815,18 @@ const AnalisisSoal = () => {
     });
 
     const ws4 = buildStyledTableSheet(
-      'ANALISIS BUTIR SOAL BERDASARKAN TIPE SOAL (PG, BS, MENJODOHKAN)',
-      ['Kelompok Tipe Soal', 'No Soal', 'Ringkasan Soal', 'Kunci', 'Bobot', 'Benar', 'Salah', 'Indeks P', 'Indeks D', 'Validitas', 'Rekomendasi'],
+      'ANALISIS BUTIR SOAL BERDASARKAN TIPE SOAL (PG, BS, MENJODOHKAN, ESSAY)',
+      ['Kelompok Tipe Soal', 'No Soal', 'Ringkasan Soal', 'Kunci', 'Bobot', 'Benar / Rata²', 'Salah', 'Indeks P', 'Indeks D', 'Validitas', 'Rekomendasi'],
       groupedRows.length > 0 ? groupedRows : [['-', '-', 'Tidak ada data soal', '-', '-', '-', '-', '-', '-', '-', '-']],
-      [24, 9, 44, 12, 8, 8, 8, 10, 10, 11, 24],
+      [24, 9, 44, 14, 8, 13, 8, 10, 10, 11, 24],
       '4338CA',
       (rIdx, cIdx) => makeBodyStyle(rIdx, cIdx === 0 || cIdx === 2 ? 'left' : 'center', null, '1E293B', cIdx === 0),
       [
         ['Pilihan Ganda (PG) & Benar/Salah (BS)', 'Penskoran dikotomi (Benar = bobot penuh, Salah = 0). Indeks P = B / N, Daya Pembeda D = PA - PB, dan Validitas menggunakan korelasi Point-Biserial (r_pbi).'],
-        ['Menjodohkan (MJ)', 'Mendukung penskoran parsial per pasangan benar. Indeks P dihitung dari rasio total skor diperoleh terhadap skor maksimal: P = ΣSi / (N × Bobot).']
+        ['Menjodohkan (MJ) & Uraian (ESSAY)', 'Mendukung penskoran bertingkat/parsial sesuai bobot. Indeks P = ΣSi / (N × Bobot), Daya Pembeda D = (Rata² Atas - Rata² Bawah) / Bobot, dan Validitas menggunakan korelasi Product-Moment Pearson (r_xy).']
       ]
     );
-    XLSX.utils.book_append_sheet(wb, ws4, 'Analisis_PG_BS_MJ');
+    XLSX.utils.book_append_sheet(wb, ws4, 'Analisis_PG_BS_MJ_Essay');
 
     // SHEET 5: TINGKAT KESUKARAN (P)
     const kesukaranRows = soalList.map((item) => [
@@ -762,8 +834,8 @@ const AnalisisSoal = () => {
       item.tipe_soal,
       item.teks_soal,
       stat.total_siswa,
-      item.jumlah_benar,
-      item.jumlah_salah,
+      item.tipe_soal === 'ESSAY' ? `Rata² ${item.rata_skor}/${item.bobot}` : item.jumlah_benar,
+      item.tipe_soal === 'ESSAY' ? '-' : item.jumlah_salah,
       item.kesukaran?.indeks,
       item.kesukaran?.kategori,
       item.kesukaran?.kategori === 'Sukar'
@@ -775,9 +847,9 @@ const AnalisisSoal = () => {
 
     const ws5 = buildStyledTableSheet(
       'ANALISIS TINGKAT KESUKARAN BUTIR SOAL (INDEKS P)',
-      ['No', 'Tipe', 'Ringkasan Soal', 'Jml Peserta', 'Jml Benar', 'Jml Salah', 'Indeks P', 'Kategori', 'Interpretasi'],
+      ['No', 'Tipe', 'Ringkasan Soal', 'Jml Peserta', 'Benar / Rata²', 'Jml Salah', 'Indeks P', 'Kategori', 'Interpretasi'],
       kesukaranRows,
-      [6, 7, 42, 12, 11, 11, 11, 14, 42],
+      [6, 8, 42, 12, 15, 11, 11, 14, 42],
       '0369A1',
       (rIdx, cIdx, val) => {
         if (cIdx === 7) {
@@ -788,7 +860,7 @@ const AnalisisSoal = () => {
         return makeBodyStyle(rIdx, cIdx === 2 || cIdx === 8 ? 'left' : 'center');
       },
       [
-        ['Rumus Tingkat Kesukaran (P)', 'Untuk soal PG & BS: P = B / N | Untuk soal Menjodohkan (skor parsial): P = ΣSi / (N × Bobot).'],
+        ['Rumus Tingkat Kesukaran (P)', 'Untuk soal PG & BS: P = B / N | Untuk soal Essay & Menjodohkan (skor parsial): P = ΣSi / (N × Bobot).'],
         ['Keterangan Simbol', 'P = Indeks tingkat kesukaran (rentang 0,00 s.d. 1,00) | B = Jumlah siswa menjawab benar | N = Jumlah total peserta ujian | ΣSi = Total skor yang diperoleh seluruh siswa.'],
         ['Kriteria Interpretasi', 'P < 0,30 : Sukar (terlalu sulit bagi siswa) | 0,30 ≤ P ≤ 0,70 : Sedang (proporsional/ideal) | P > 0,70 : Mudah (hampir semua siswa menjawab benar).']
       ]
@@ -798,16 +870,21 @@ const AnalisisSoal = () => {
     // SHEET 6: DAYA PEMBEDA (D)
     const dayaPembedaRows = soalList.map((item) => {
       const kelN = stat.jumlah_kelompok_27 || 1;
-      const pa = Number(((item.benar_atas ?? 0) / kelN).toFixed(2));
-      const pb = Number(((item.benar_bawah ?? 0) / kelN).toFixed(2));
+      const isEssay = item.tipe_soal === 'ESSAY';
+      const pa = isEssay
+        ? Number(((item.essay_analisis?.rata_skor_atas || 0) / (item.bobot || 1)).toFixed(2))
+        : Number(((item.benar_atas ?? 0) / kelN).toFixed(2));
+      const pb = isEssay
+        ? Number(((item.essay_analisis?.rata_skor_bawah || 0) / (item.bobot || 1)).toFixed(2))
+        : Number(((item.benar_bawah ?? 0) / kelN).toFixed(2));
       return [
         item.nomor_soal,
         item.tipe_soal,
         item.teks_soal,
         kelN,
-        item.benar_atas ?? 0,
+        isEssay ? `Rata² ${item.essay_analisis?.rata_skor_atas ?? 0}` : (item.benar_atas ?? 0),
         pa,
-        item.benar_bawah ?? 0,
+        isEssay ? `Rata² ${item.essay_analisis?.rata_skor_bawah ?? 0}` : (item.benar_bawah ?? 0),
         pb,
         item.daya_pembeda?.indeks,
         item.daya_pembeda?.kategori
@@ -816,9 +893,9 @@ const AnalisisSoal = () => {
 
     const ws6 = buildStyledTableSheet(
       'ANALISIS DAYA PEMBEDA SOAL — KELOMPOK ATAS (27%) VS KELOMPOK BAWAH (27%)',
-      ['No', 'Tipe', 'Ringkasan Soal', 'N Kel. 27%', 'Benar Atas', 'Prop. Atas (PA)', 'Benar Bawah', 'Prop. Bawah (PB)', 'Indeks D (PA-PB)', 'Kategori Daya Pembeda'],
+      ['No', 'Tipe', 'Ringkasan Soal', 'N Kel. 27%', 'Atas (B / Rata²)', 'Prop. Atas (PA)', 'Bawah (B / Rata²)', 'Prop. Bawah (PB)', 'Indeks D (PA-PB)', 'Kategori Daya Pembeda'],
       dayaPembedaRows,
-      [6, 7, 40, 11, 11, 14, 12, 15, 16, 20],
+      [6, 8, 40, 11, 14, 14, 15, 15, 16, 20],
       '047857',
       (rIdx, cIdx, val) => {
         if (cIdx === 9) {
@@ -829,9 +906,9 @@ const AnalisisSoal = () => {
         return makeBodyStyle(rIdx, cIdx === 2 ? 'left' : 'center');
       },
       [
-        ['Rumus Daya Pembeda (D)', 'D = PA - PB = (BA / nA) - (BB / nB), dengan nA = nB = 27% × N (dibulatkan minimal 1 siswa).'],
-        ['Keterangan Simbol', 'BA = Jumlah siswa Kelompok Atas (27% nilai tertinggi) yang menjawab benar | BB = Jumlah siswa Kelompok Bawah (27% nilai terendah) yang menjawab benar | PA & PB = Proporsi benar masing-masing kelompok.'],
-        ['Kriteria Interpretasi', 'D ≥ 0,40 : Sangat Baik | 0,30 – 0,39 : Baik | 0,20 – 0,29 : Cukup | 0,01 – 0,19 : Jelek | D ≤ 0 : Revisi Total (kelompok bawah lebih banyak benar daripada kelompok atas).']
+        ['Rumus Daya Pembeda (D)', 'Objektif: D = PA - PB = (BA / nA) - (BB / nB) | Essay: D = (Rata² Skor Atas - Rata² Skor Bawah) / Bobot, dengan nA = nB = 27% × N.'],
+        ['Keterangan Simbol', 'BA = benar Kelompok Atas (27% nilai tertinggi) | BB = benar Kelompok Bawah (27% terendah) | PA & PB = Proporsi capaian masing-masing kelompok.'],
+        ['Kriteria Interpretasi', 'D ≥ 0,40 : Sangat Baik | 0,30 – 0,39 : Baik | 0,20 – 0,29 : Cukup | 0,01 – 0,19 : Jelek | D ≤ 0 : Revisi Total.']
       ]
     );
     XLSX.utils.book_append_sheet(wb, ws6, 'Daya_Pembeda');
@@ -841,59 +918,68 @@ const AnalisisSoal = () => {
       item.nomor_soal,
       item.tipe_soal,
       item.teks_soal,
+      item.validitas?.metode || (item.tipe_soal === 'ESSAY' ? 'Pearson r_xy' : 'Point-Biserial'),
       item.validitas?.r_pbi,
       0.30,
       item.validitas?.status,
       item.validitas?.status === 'Valid'
         ? 'Butir soal mampu mengukur kompetensi sesuai skor total tes'
-        : 'Korelasi rendah (< 0.30) — Periksa kesesuaian indikator & kunci'
+        : 'Korelasi rendah (< 0.30) — Periksa kesesuaian indikator, kunci, atau rubrik'
     ]);
 
     const ws7 = buildStyledTableSheet(
-      'ANALISIS VALIDITAS BUTIR SOAL (KORELASI POINT-BISERIAL r_pbi)',
-      ['No', 'Tipe', 'Ringkasan Soal', 'Koefisien r_pbi', 'Batas Valid', 'Status Validitas', 'Keterangan'],
+      'ANALISIS VALIDITAS BUTIR SOAL (POINT-BISERIAL & PEARSON PRODUCT-MOMENT)',
+      ['No', 'Tipe', 'Ringkasan Soal', 'Metode Korelasi', 'Koefisien (r)', 'Batas Valid', 'Status Validitas', 'Keterangan'],
       validitasRows,
-      [6, 7, 44, 15, 12, 16, 46],
+      [6, 8, 42, 16, 13, 12, 16, 46],
       '6D28D9',
       (rIdx, cIdx, val) => {
-        if (cIdx === 5) {
+        if (cIdx === 6) {
           return val === 'Valid'
             ? makeBodyStyle(rIdx, 'center', 'DCFCE7', '166534', true)
             : makeBodyStyle(rIdx, 'center', 'FEE2E2', '991B1B', true);
         }
-        return makeBodyStyle(rIdx, cIdx === 2 || cIdx === 6 ? 'left' : 'center');
+        return makeBodyStyle(rIdx, cIdx === 2 || cIdx === 7 ? 'left' : 'center');
       },
       [
-        ['Rumus Korelasi Point-Biserial', 'r_pbi = [ (Mp - Mt) / St ] × √(p / q)'],
-        ['Keterangan Simbol', `Mp = Rata-rata nilai total siswa yang menjawab benar butir ini | Mt = Rata-rata nilai total seluruh peserta (${stat.rata_rata_nilai}) | St = Standar deviasi total (${stat.standar_deviasi}) | p = Proporsi benar (B/N) | q = 1 - p.`],
-        ['Kriteria Validitas', 'r_pbi ≥ 0,30 : Valid (butir soal selaras dengan capaian skor keseluruhan tes) | r_pbi < 0,30 : Tidak Valid (perlu tinjauan kesesuaian materi atau kunci jawaban).']
+        ['Rumus Validitas Butir', 'PG & BS: r_pbi = [(Mp - Mt) / St] × √(p / q) | Essay & MJ: r_xy = [N·ΣXY - (ΣX)(ΣY)] / √([N·ΣX² - (ΣX)²][N·ΣY² - (ΣY)²]).'],
+        ['Keterangan Simbol', `Mp = Rata-rata nilai total siswa benar | Mt = Rata-rata nilai kelas (${stat.rata_rata_nilai}) | St = Standar deviasi total (${stat.standar_deviasi}) | X = skor butir soal, Y = nilai total ujian.`],
+        ['Kriteria Validitas', 'r ≥ 0,30 : Valid (butir soal selaras dengan capaian skor keseluruhan tes) | r < 0,30 : Tidak Valid (perlu tinjauan kesesuaian materi, kunci, atau rubrik penilaian).']
       ]
     );
     XLSX.utils.book_append_sheet(wb, ws7, 'Validitas_Butir');
 
-    // SHEET 8: RELIABILITAS UJIAN (KR-20)
+    // SHEET 8: RELIABILITAS UJIAN (KR-20 / CRONBACH'S ALPHA)
     const kr20Rows = soalList.map((item) => [
       item.nomor_soal,
       item.tipe_soal,
-      item.jumlah_benar,
-      item.jumlah_salah,
+      item.tipe_soal === 'ESSAY' ? `Rata² ${item.rata_skor}` : item.jumlah_benar,
+      item.tipe_soal === 'ESSAY' ? `Max ${item.bobot}` : item.jumlah_salah,
       item.proporsi_p ?? item.kesukaran?.indeks,
       item.proporsi_q ?? Number((1 - (item.kesukaran?.indeks || 0)).toFixed(3)),
       item.varians_pq ?? 0
     ]);
 
     kr20Rows.push(
-      ['', '', '', '', '', 'Jumlah Varians Butir (Σ pq)', stat.jumlah_pq ?? '-'],
+      ['', '', '', '', '', hasEssay ? 'Jumlah Varians Butir (Σ S²i)' : 'Jumlah Varians Butir (Σ pq)', stat.jumlah_pq ?? '-'],
       ['', '', '', '', '', 'Varians Total Skor Tes (S²t)', stat.varians_total ?? '-'],
-      ['', '', '', '', '', 'Koefisien Reliabilitas KR-20', stat.reliabilitas_ujian?.kr_20 ?? 0],
+      ['', '', '', '', '', `Koefisien Reliabilitas (${reliabilitasLabel})`, stat.reliabilitas_ujian?.kr_20 ?? 0],
       ['', '', '', '', '', 'Interpretasi Reliabilitas', stat.reliabilitas_ujian?.kategori ?? '-']
     );
 
     const ws8 = buildStyledTableSheet(
-      'PERHITUNGAN RELIABILITAS TES (KUDER-RICHARDSON 20 / KR-20)',
-      ['No Soal', 'Tipe', 'Jml Benar', 'Jml Salah', 'Proporsi Benar (p)', 'Proporsi Salah (q = 1-p)', 'Varians Butir (p × q)'],
+      `PERHITUNGAN RELIABILITAS TES (${reliabilitasLabel.toUpperCase()})`,
+      [
+        'No Soal',
+        'Tipe',
+        hasEssay ? 'Benar / Rata²' : 'Jml Benar',
+        hasEssay ? 'Salah / Bobot' : 'Jml Salah',
+        'Proporsi (P)',
+        'Proporsi (1 - P)',
+        hasEssay ? 'Varians Butir (S²i)' : 'Varians Butir (p × q)'
+      ],
       kr20Rows,
-      [10, 10, 13, 13, 18, 26, 26],
+      [10, 10, 14, 14, 16, 26, 26],
       '1E293B',
       (rIdx, cIdx) => {
         const isSummaryRow = rIdx >= soalList.length;
@@ -903,20 +989,41 @@ const AnalisisSoal = () => {
         return makeBodyStyle(rIdx, 'center');
       },
       [
-        ['Rumus Reliabilitas KR-20', 'r11 = [ k / (k - 1) ] × [ 1 - ( Σ(p × q) / S²t ) ]'],
-        ['Keterangan Simbol', `k = Jumlah total butir soal (${stat.ringkasan_kualitas?.total_soal}) | p = Proporsi benar (B/N) | q = Proporsi salah (1 - p) | Σ(p × q) = Jumlah varians seluruh butir (${stat.jumlah_pq ?? '-'}) | S²t = Varians total nilai ujian (${stat.varians_total ?? '-'}).`],
+        [
+          `Rumus Reliabilitas (${reliabilitasLabel})`,
+          hasEssay
+            ? "α = [ k / (k - 1) ] × [ 1 - ( ΣS²i / S²t ) ] (Cronbach's Alpha untuk tes campuran/uraian)"
+            : 'r11 = [ k / (k - 1) ] × [ 1 - ( Σ(p × q) / S²t ) ] (KR-20 untuk tes objektif)'
+        ],
+        ['Keterangan Simbol', `k = Jumlah total butir soal (${stat.ringkasan_kualitas?.total_soal}) | ΣS²i atau Σ(p×q) = Jumlah varians seluruh butir (${stat.jumlah_pq ?? '-'}) | S²t = Varians total nilai ujian (${stat.varians_total ?? '-'}).`],
         ['Kriteria Konsistensi Tes', '≥ 0,80 : Sangat Tinggi (Konsisten) | 0,60 – 0,79 : Tinggi | 0,40 – 0,59 : Sedang | 0,20 – 0,39 : Rendah | < 0,20 : Sangat Rendah.']
       ]
     );
-    XLSX.utils.book_append_sheet(wb, ws8, 'Reliabilitas_KR20');
+    XLSX.utils.book_append_sheet(wb, ws8, 'Reliabilitas_Tes');
 
-    // SHEET 9: TINDAK LANJUT & EFEKTIVITAS PENGECOH (MENDUKUNG OPSI A s.d. E)
+    // SHEET 9: TINDAK LANJUT & EFEKTIVITAS PENGECOH / RUBRIK ESSAY
     const hasOpsiE = soalList.some((item) => (item.opsi_analisis || []).some((o) => o.kode === 'E'));
     const pengecohHeaders = hasOpsiE
-      ? ['No', 'Tipe', 'Kunci', 'Opsi A', 'Opsi B', 'Opsi C', 'Opsi D', 'Opsi E', 'Keputusan Tindak Lanjut']
-      : ['No', 'Tipe', 'Kunci', 'Opsi A', 'Opsi B', 'Opsi C', 'Opsi D', 'Keputusan Tindak Lanjut'];
+      ? ['No', 'Tipe', 'Kunci', 'Opsi A / Kunci Esai', 'Opsi B / Rubrik', 'Opsi C', 'Opsi D', 'Opsi E', 'Keputusan Tindak Lanjut']
+      : ['No', 'Tipe', 'Kunci', 'Opsi A / Kunci Esai', 'Opsi B / Rubrik', 'Opsi C', 'Opsi D', 'Keputusan Tindak Lanjut'];
 
     const pengecohRows = soalList.map((item) => {
+      if (item.tipe_soal === 'ESSAY') {
+        const es = item.essay_analisis || {};
+        const baseRow = [
+          item.nomor_soal,
+          item.tipe_soal,
+          item.kunci_jawaban,
+          `Kunci: ${es.kunci_jawaban || '-'}`,
+          `Rubrik: ${es.rubrik_penilaian || '-'}`,
+          `Kata Kunci: ${es.kata_kunci || '-'}`,
+          `Rata² Skor: ${es.rata_skor ?? item.rata_skor}/${item.bobot}`
+        ];
+        if (hasOpsiE) baseRow.push('-');
+        baseRow.push(item.rekomendasi);
+        return baseRow;
+      }
+
       const opsiMap = {};
       (item.opsi_analisis || []).forEach((o) => {
         opsiMap[o.kode] = `${o.total_pilih} (${o.persentase}%) [${o.status}]`;
@@ -936,11 +1043,11 @@ const AnalisisSoal = () => {
     });
 
     const pengecohWidths = hasOpsiE
-      ? [6, 7, 10, 24, 24, 24, 24, 24, 25]
-      : [6, 7, 10, 26, 26, 26, 26, 25];
+      ? [6, 8, 13, 25, 25, 24, 24, 24, 25]
+      : [6, 8, 13, 27, 27, 26, 26, 25];
 
     const ws9 = buildStyledTableSheet(
-      'REKOMENDASI TINDAK LANJUT & EFEKTIVITAS PENGECOH (DISTRACTOR)',
+      'REKOMENDASI TINDAK LANJUT, EFEKTIVITAS PENGECOH & RUBRIK ESSAY',
       pengecohHeaders,
       pengecohRows,
       pengecohWidths,
@@ -955,9 +1062,9 @@ const AnalisisSoal = () => {
         return makeBodyStyle(rIdx, cIdx <= 2 ? 'center' : 'left');
       },
       [
-        ['Rumus Efektivitas Pengecoh', 'Persentase Pemilih Opsi = (Jo / N) × 100% | Jo = Jumlah siswa memilih opsi tersebut, N = Jumlah total peserta ujian.'],
-        ['Kriteria Pengecoh (Distractor)', 'Berfungsi: Dipilih minimal ≥ 5% peserta dan lebih banyak dipilih Kelompok Bawah daripada Kelompok Atas | Kurang Berfungsi: Dipilih < 5% peserta (opsi terlalu mencolok salahnya).'],
-        ['Keputusan Tindak Lanjut', 'Pertahankan (Bank Soal): D ≥ 0,20 dan r_pbi ≥ 0,30 | Buang / Ganti Soal: D ≤ 0 atau r_pbi < 0,15 | Revisi Soal / Pengecoh: D < 0,20 atau r_pbi < 0,30.']
+        ['Efektivitas Pengecoh (PG/BS)', 'Persentase Pemilih Opsi = (Jo / N) × 100% | Berfungsi: Dipilih ≥ 5% peserta & pemilih Kelompok Bawah > Atas | Kurang Berfungsi: Dipilih < 5%.'],
+        ['Evaluasi Rubrik Essay', 'Menampilkan referensi kunci jawaban, kata kunci, rubrik penilaian, dan rata-rata capaian skor siswa terhadap bobot maksimal butir soal.'],
+        ['Keputusan Tindak Lanjut', 'Pertahankan (Bank Soal): D ≥ 0,20 dan r ≥ 0,30 | Buang / Ganti Soal: D ≤ 0 atau r < 0,15 | Revisi Soal / Pengecoh / Rubrik: di luar kedua kriteria tersebut.']
       ]
     );
     XLSX.utils.book_append_sheet(wb, ws9, 'Tindak_Lanjut_Pengecoh');
@@ -980,7 +1087,6 @@ const AnalisisSoal = () => {
     setShowPrintPreview(true);
   };
 
-  const stat = analysisData?.statistik_kelas;
   const totalSoalKualitas = stat?.ringkasan_kualitas?.total_soal || 1;
   const pctPertahankan = Math.round(((stat?.ringkasan_kualitas?.pertahankan || 0) / totalSoalKualitas) * 100);
   const pctRevisi = Math.round(((stat?.ringkasan_kualitas?.revisi || 0) / totalSoalKualitas) * 100);
@@ -1074,7 +1180,7 @@ const AnalisisSoal = () => {
               <span>Analisis Butir Soal &amp; Kualitas Tes</span>
             </h1>
             <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-              Evaluasi Tingkat Kesukaran (P), Daya Pembeda (D), Validitas (r_pbi), Matriks Siswa &amp; Reliabilitas (KR-20)
+              Evaluasi Tingkat Kesukaran (P), Daya Pembeda (D), Validitas Butir, Matriks Siswa &amp; Reliabilitas Tes
             </p>
           </div>
         </div>
@@ -1177,7 +1283,7 @@ const AnalisisSoal = () => {
                 Panduan Rumus, Keterangan Simbol &amp; Interpretasi Analisis Butir Soal
               </h3>
               <p className="text-[11px] text-amber-800 mt-0.5">
-                Acuan formula psikometri untuk membaca hasil perhitungan dan menentukan tindak lanjut perbaikan soal.
+                Acuan formula psikometri untuk soal Objektif (PG, BS, MJ) dan soal Uraian / Essay.
               </p>
             </div>
             <button
@@ -1196,7 +1302,7 @@ const AnalisisSoal = () => {
                 <div className="font-bold text-blue-800 text-xs mb-1.5">1. Tingkat Kesukaran (P)</div>
                 <div className="bg-blue-50/80 border border-blue-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-blue-950 mb-2">
                   <div>PG &amp; BS: <b>P = B / N</b></div>
-                  <div>Menjodohkan: <b>P = ΣSi / (N × Bobot)</b></div>
+                  <div>Essay &amp; MJ: <b>P = ΣSi / (N × Bobot)</b></div>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
                   <b>Keterangan:</b> <b>B</b> = jml siswa benar, <b>N</b> = total peserta ujian, <b>ΣSi</b> = total skor diperoleh siswa.
@@ -1213,11 +1319,11 @@ const AnalisisSoal = () => {
               <div>
                 <div className="font-bold text-emerald-800 text-xs mb-1.5">2. Daya Pembeda (D)</div>
                 <div className="bg-emerald-50/80 border border-emerald-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-emerald-950 mb-2">
-                  <div><b>D = PA - PB = (BA / nA) - (BB / nB)</b></div>
-                  <div className="text-[10px] text-emerald-800">nA = nB = 27% × N (Kelompok Atas &amp; Bawah)</div>
+                  <div>Objektif: <b>D = PA - PB = (BA/nA) - (BB/nB)</b></div>
+                  <div>Essay: <b>D = (Rata² Atas - Rata² Bawah) / Bobot</b></div>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
-                  <b>Keterangan:</b> <b>BA</b> = benar kelompok atas (27% nilai tertinggi), <b>BB</b> = benar kelompok bawah (27% terendah).
+                  <b>Keterangan:</b> Membandingkan capaian Kelompok Atas (27% nilai tertinggi) vs Kelompok Bawah (27% terendah).
                 </p>
               </div>
               <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
@@ -1229,28 +1335,30 @@ const AnalisisSoal = () => {
 
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
-                <div className="font-bold text-purple-800 text-xs mb-1.5">3. Validitas Butir (Point-Biserial)</div>
+                <div className="font-bold text-purple-800 text-xs mb-1.5">3. Validitas Butir (r)</div>
                 <div className="bg-purple-50/80 border border-purple-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-purple-950 mb-2">
-                  <b>r_pbi = [ (Mp - Mt) / St ] × √(p / q)</b>
+                  <div>PG &amp; BS: <b>r_pbi = [(Mp - Mt) / St] × √(p / q)</b></div>
+                  <div>Essay: <b>Pearson r_xy (Skor Soal vs Total)</b></div>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
-                  <b>Keterangan:</b> <b>Mp</b> = rata-rata nilai siswa yang benar pada soal ini, <b>Mt</b> = rata-rata nilai kelas, <b>St</b> = standar deviasi total, <b>p</b> = B/N, <b>q</b> = 1 - p.
+                  <b>Keterangan:</b> Mengukur korelasi skor butir soal terhadap nilai akhir ujian siswa.
                 </p>
               </div>
               <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
-                <li>• <b>r_pbi ≥ 0,30 (Valid):</b> Butir sejalan dengan skor total tes.</li>
-                <li>• <b>r_pbi &lt; 0,30 (Tidak Valid):</b> Korelasi rendah, cek kunci/materi.</li>
+                <li>• <b>r ≥ 0,30 (Valid):</b> Butir sejalan dengan skor total tes.</li>
+                <li>• <b>r &lt; 0,30 (Tidak Valid):</b> Korelasi rendah, cek kunci/rubrik.</li>
               </ul>
             </div>
 
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
-                <div className="font-bold text-slate-800 text-xs mb-1.5">4. Reliabilitas Tes (KR-20)</div>
+                <div className="font-bold text-slate-800 text-xs mb-1.5">4. Reliabilitas Tes (KR-20 &amp; Alpha)</div>
                 <div className="bg-slate-100 border border-slate-200 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-slate-900 mb-2">
-                  <b>r11 = [ k / (k - 1) ] × [ 1 - ( Σ(p × q) / S²t ) ]</b>
+                  <div>Objektif: <b>KR-20 = [k/(k-1)] × [1 - (Σpq / S²t)]</b></div>
+                  <div>Dengan Essay: <b>α = [k/(k-1)] × [1 - (ΣS²i / S²t)]</b></div>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
-                  <b>Keterangan:</b> <b>k</b> = jumlah total soal, <b>p × q</b> = varians tiap butir soal, <b>S²t</b> = varians total skor ujian seluruh peserta.
+                  <b>Keterangan:</b> Otomatis memakai <b>Cronbach&apos;s Alpha (α)</b> saat soal memuat Uraian/Essay.
                 </p>
               </div>
               <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
@@ -1261,17 +1369,17 @@ const AnalisisSoal = () => {
 
             <div className="bg-white p-3.5 rounded-xl border border-amber-100 flex flex-col justify-between">
               <div>
-                <div className="font-bold text-teal-800 text-xs mb-1.5">5. Efektivitas Pengecoh (Distractor)</div>
+                <div className="font-bold text-teal-800 text-xs mb-1.5">5. Pengecoh (PG/BS) &amp; Rubrik (Essay)</div>
                 <div className="bg-teal-50/80 border border-teal-100 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-teal-950 mb-2">
                   <b>Persentase Opsi = ( Jo / N ) × 100%</b>
                 </div>
                 <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
-                  <b>Keterangan:</b> <b>Jo</b> = jumlah peserta yang memilih opsi jawaban tersebut (A/B/C/D/E), <b>N</b> = total peserta.
+                  <b>Keterangan:</b> Untuk soal PG/BS memeriksa sebaran pengecoh (≥ 5%); untuk Essay menampilkan kunci jawaban &amp; rubrik penskoran.
                 </p>
               </div>
               <ul className="pt-2 border-t border-slate-100 space-y-0.5 text-[11px] text-slate-700">
-                <li>• <b>Berfungsi:</b> Dipilih <b>≥ 5%</b> siswa &amp; pemilih Kelompok Bawah &gt; Atas.</li>
-                <li>• <b>Kurang Berfungsi:</b> Dipilih <b>&lt; 5%</b> siswa (terlalu mudah ditebak).</li>
+                <li>• <b>Berfungsi:</b> Dipilih <b>≥ 5%</b> siswa &amp; pemilih Kel. Bawah &gt; Atas.</li>
+                <li>• <b>Kurang Berfungsi:</b> Dipilih <b>&lt; 5%</b> siswa.</li>
               </ul>
             </div>
 
@@ -1279,13 +1387,13 @@ const AnalisisSoal = () => {
               <div>
                 <div className="font-bold text-rose-800 text-xs mb-1.5">6. Aturan Keputusan Tindak Lanjut</div>
                 <p className="text-[11px] text-slate-600 leading-relaxed mb-2">
-                  Sistem menggabungkan hasil <b>Daya Pembeda (D)</b> dan <b>Validitas (r_pbi)</b> untuk memberikan rekomendasi otomatis:
+                  Sistem menggabungkan hasil <b>Daya Pembeda (D)</b> dan <b>Validitas (r)</b> untuk rekomendasi otomatis:
                 </p>
               </div>
               <ul className="pt-2 border-t border-slate-100 space-y-1 text-[11px] text-slate-700">
-                <li>• <b className="text-emerald-700">Pertahankan (Bank Soal):</b> Jika <b>D ≥ 0,20</b> dan <b>r_pbi ≥ 0,30</b>.</li>
-                <li>• <b className="text-amber-700">Revisi Soal / Pengecoh:</b> Jika <b>r_pbi &lt; 0,30</b> atau <b>D &lt; 0,20</b> (namun D &gt; 0 dan r_pbi ≥ 0,15).</li>
-                <li>• <b className="text-rose-700">Buang / Ganti Soal:</b> Jika <b>D ≤ 0</b> atau <b>r_pbi &lt; 0,15</b>.</li>
+                <li>• <b className="text-emerald-700">Pertahankan (Bank Soal):</b> Jika <b>D ≥ 0,20</b> dan <b>r ≥ 0,30</b>.</li>
+                <li>• <b className="text-amber-700">Revisi Soal / Pengecoh / Rubrik:</b> Jika <b>r &lt; 0,30</b> atau <b>D &lt; 0,20</b> (namun D &gt; 0 dan r ≥ 0,15).</li>
+                <li>• <b className="text-rose-700">Buang / Ganti Soal:</b> Jika <b>D ≤ 0</b> atau <b>r &lt; 0,15</b>.</li>
               </ul>
             </div>
           </div>
@@ -1391,6 +1499,36 @@ const AnalisisSoal = () => {
       ) : (
         <>
           {/* ================================================================
+              BANNER PERINGATAN JAWABAN ESSAY BELUM DIKOREKSI
+          ================================================================ */}
+          {ungradedEssayCount > 0 && (
+            <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 mb-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+              <div className="flex items-start gap-3">
+                <div className="p-2 bg-amber-100 text-amber-700 rounded-xl shrink-0 mt-0.5">
+                  <AlertTriangle size={20} />
+                </div>
+                <div>
+                  <p className="text-xs sm:text-sm font-bold text-amber-950">
+                    Perhatian: Masih ada {ungradedEssayCount} siswa yang jawaban esainya belum dikoreksi
+                  </p>
+                  <p className="text-[11px] sm:text-xs text-amber-800 mt-0.5">
+                    Sistem tetap memproses analisis butir soal dengan menganggap skor esai yang belum dikoreksi sementara bernilai <b>0</b>.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => navigate(`/hasil/koreksi-essay/${selectedExamId}`)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-xs transition shrink-0"
+              >
+                <FileText size={14} />
+                <span>Koreksi Esai</span>
+              </button>
+            </div>
+          )}
+
+          {/* ================================================================
               5 KARTU RINGKASAN STATISTIK UJIAN & KKM
           ================================================================ */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 mb-5">
@@ -1446,7 +1584,9 @@ const AnalisisSoal = () => {
 
             <div className="bg-white p-4 rounded-2xl border border-purple-200 shadow-sm">
               <div className="flex items-center justify-between mb-1">
-                <span className="text-[11px] font-bold text-purple-700 uppercase">Reliabilitas (KR-20)</span>
+                <span className="text-[11px] font-bold text-purple-700 uppercase">
+                  Reliabilitas ({reliabilitasLabel})
+                </span>
                 <div className="p-1.5 bg-purple-50 text-purple-600 rounded-lg">
                   <ShieldCheck size={16} />
                 </div>
@@ -1472,7 +1612,9 @@ const AnalisisSoal = () => {
               }`}
             >
               <ListChecks size={16} className="shrink-0" />
-              <span>Analisis Butir Soal &amp; Pengecoh ({stat.ringkasan_kualitas?.total_soal})</span>
+              <span>
+                Analisis Butir Soal {hasEssay ? '& Rubrik' : '& Pengecoh'} ({stat.ringkasan_kualitas?.total_soal})
+              </span>
             </button>
 
             <button
@@ -1490,7 +1632,7 @@ const AnalisisSoal = () => {
           </div>
 
           {/* ================================================================
-              KONTEN TAB 1: ANALISIS BUTIR SOAL & PENGECOH
+              KONTEN TAB 1: ANALISIS BUTIR SOAL, PENGECOH & RUBRIK ESSAY
           ================================================================ */}
           {activeTab === 'butir' && (
             <div>
@@ -1515,6 +1657,11 @@ const AnalisisSoal = () => {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 text-xs">
+                    {hasEssay && (
+                      <span className="px-2.5 py-1 rounded-full bg-violet-50 text-violet-700 font-bold border border-violet-200">
+                        Essay: {stat.ringkasan_kualitas?.jumlah_essay} Soal
+                      </span>
+                    )}
                     <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">
                       Valid: {stat.ringkasan_kualitas?.valid}
                     </span>
@@ -1584,7 +1731,9 @@ const AnalisisSoal = () => {
                       onClick={() => toggleAllRows(Object.keys(expandedRows).length === 0)}
                       className="px-3 py-1.5 border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
                     >
-                      {Object.keys(expandedRows).length === 0 ? 'Buka Semua Pengecoh' : 'Tutup Pengecoh'}
+                      {Object.keys(expandedRows).length === 0
+                        ? (hasEssay ? 'Buka Semua Detail' : 'Buka Semua Pengecoh')
+                        : 'Tutup Detail'}
                     </button>
                   </div>
                 </div>
@@ -1598,12 +1747,16 @@ const AnalisisSoal = () => {
                       <tr>
                         <th className="px-2.5 py-3 text-center w-12">No</th>
                         <th className="px-3 py-3 min-w-[240px]">Butir Soal &amp; Kunci</th>
-                        <th className="px-2.5 py-3 text-center whitespace-nowrap">B / S</th>
+                        <th className="px-2.5 py-3 text-center whitespace-nowrap">
+                          {hasEssay ? 'B/S • Rata²' : 'B / S'}
+                        </th>
                         <th className="px-2.5 py-3 text-center whitespace-nowrap">Kesukaran (P)</th>
                         <th className="px-2.5 py-3 text-center whitespace-nowrap">Daya Pembeda (D)</th>
-                        <th className="px-2.5 py-3 text-center whitespace-nowrap">Validitas (r_pbi)</th>
+                        <th className="px-2.5 py-3 text-center whitespace-nowrap">Validitas (r)</th>
                         <th className="px-3 py-3 text-left whitespace-nowrap">Tindak Lanjut</th>
-                        <th className="px-2.5 py-3 text-center w-24">Pengecoh</th>
+                        <th className="px-2.5 py-3 text-center w-24">
+                          {hasEssay ? 'Detail' : 'Pengecoh'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1616,7 +1769,9 @@ const AnalisisSoal = () => {
                       ) : (
                         filteredSoal.map((item) => {
                           const isExpanded = !!expandedRows[item.question_id];
+                          const isEssay = item.tipe_soal === 'ESSAY';
                           const hasOpsi = item.opsi_analisis && item.opsi_analisis.length > 0;
+                          const canExpand = hasOpsi || isEssay;
 
                           return (
                             <React.Fragment key={item.question_id}>
@@ -1626,13 +1781,24 @@ const AnalisisSoal = () => {
                                 </td>
 
                                 <td className="px-3 py-3 align-top">
-                                  <div className="flex items-center gap-1.5 mb-1">
-                                    <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-slate-100 text-slate-700">
+                                  <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                                    <span
+                                      className={`px-1.5 py-0.5 text-[10px] font-bold rounded ${
+                                        isEssay
+                                          ? 'bg-violet-100 text-violet-800'
+                                          : 'bg-slate-100 text-slate-700'
+                                      }`}
+                                    >
                                       {item.tipe_soal}
                                     </span>
                                     <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-indigo-50 text-indigo-700">
                                       Kunci: {item.kunci_jawaban}
                                     </span>
+                                    {isEssay && (
+                                      <span className="px-1.5 py-0.5 text-[10px] font-semibold rounded bg-slate-100 text-slate-600">
+                                        Bobot: {item.bobot}
+                                      </span>
+                                    )}
                                   </div>
                                   <p className="text-xs text-slate-700 line-clamp-2">
                                     {item.teks_soal || '-'}
@@ -1640,9 +1806,20 @@ const AnalisisSoal = () => {
                                 </td>
 
                                 <td className="px-2.5 py-3 text-center align-top whitespace-nowrap">
-                                  <span className="font-bold text-emerald-600">{item.jumlah_benar}</span>
-                                  <span className="text-slate-400"> / </span>
-                                  <span className="font-bold text-rose-500">{item.jumlah_salah}</span>
+                                  {isEssay ? (
+                                    <div>
+                                      <div className="font-extrabold text-violet-700">
+                                        {item.rata_skor ?? 0} <span className="text-[10px] font-normal text-slate-400">/ {item.bobot}</span>
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">Rata² Skor</div>
+                                    </div>
+                                  ) : (
+                                    <>
+                                      <span className="font-bold text-emerald-600">{item.jumlah_benar}</span>
+                                      <span className="text-slate-400"> / </span>
+                                      <span className="font-bold text-rose-500">{item.jumlah_salah}</span>
+                                    </>
+                                  )}
                                 </td>
 
                                 <td className="px-2.5 py-3 text-center align-top">
@@ -1674,13 +1851,17 @@ const AnalisisSoal = () => {
                                 </td>
 
                                 <td className="px-2.5 py-3 text-center align-top">
-                                  {hasOpsi ? (
+                                  {canExpand ? (
                                     <button
                                       type="button"
                                       onClick={() => toggleRow(item.question_id)}
-                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 rounded-lg text-xs font-semibold transition"
+                                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition ${
+                                        isEssay
+                                          ? 'bg-violet-50 hover:bg-violet-100 text-violet-800'
+                                          : 'bg-slate-100 hover:bg-indigo-50 text-slate-700 hover:text-indigo-700'
+                                      }`}
                                     >
-                                      <span>Opsi</span>
+                                      <span>{isEssay ? 'Rubrik' : 'Opsi'}</span>
                                       {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                                     </button>
                                   ) : (
@@ -1689,7 +1870,7 @@ const AnalisisSoal = () => {
                                 </td>
                               </tr>
 
-                              {/* BARIS RINCIAN EFEKTIVITAS PENGECOH (EXPANDABLE) */}
+                              {/* BARIS RINCIAN EFEKTIVITAS PENGECOH (PG & BS) */}
                               {isExpanded && hasOpsi && (
                                 <tr className="bg-slate-50/90">
                                   <td colSpan={8} className="px-6 py-4">
@@ -1740,6 +1921,78 @@ const AnalisisSoal = () => {
                                   </td>
                                 </tr>
                               )}
+
+                              {/* BARIS RINCIAN KUNCI, RUBRIK & STATISTIK SKOR (ESSAY) */}
+                              {isExpanded && isEssay && item.essay_analisis && (
+                                <tr className="bg-violet-50/40">
+                                  <td colSpan={8} className="px-6 py-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                                      <div className="text-xs font-bold text-violet-950 flex items-center gap-1.5">
+                                        <FileText size={14} className="text-violet-600" />
+                                        <span>Referensi Kunci Jawaban, Rubrik &amp; Sebaran Skor — Soal Essay No. {item.nomor_soal}</span>
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold">
+                                          Skor Penuh: {item.essay_analisis.skor_penuh_count}
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-800 font-bold">
+                                          Parsial: {item.essay_analisis.skor_parsial_count}
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800 font-bold">
+                                          Skor 0: {item.essay_analisis.skor_nol_count}
+                                        </span>
+                                        {item.essay_analisis.belum_dikoreksi_count > 0 && (
+                                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                                            Belum Koreksi: {item.essay_analisis.belum_dikoreksi_count}
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                                      <div className="bg-white p-3 rounded-xl border border-violet-100">
+                                        <div className="text-[10px] font-bold uppercase text-violet-700 mb-1">
+                                          Kunci Jawaban Referensi
+                                        </div>
+                                        <p className="text-slate-700 whitespace-pre-line">
+                                          {item.essay_analisis.kunci_jawaban || '-'}
+                                        </p>
+                                      </div>
+
+                                      <div className="bg-white p-3 rounded-xl border border-violet-100">
+                                        <div className="text-[10px] font-bold uppercase text-indigo-700 mb-1">
+                                          Kata Kunci &amp; Rubrik Penilaian
+                                        </div>
+                                        {item.essay_analisis.kata_kunci && item.essay_analisis.kata_kunci !== '-' && (
+                                          <p className="text-[11px] text-indigo-900 font-semibold mb-1">
+                                            Kata Kunci: {item.essay_analisis.kata_kunci}
+                                          </p>
+                                        )}
+                                        <p className="text-slate-700 whitespace-pre-line">
+                                          {item.essay_analisis.rubrik_penilaian || '-'}
+                                        </p>
+                                      </div>
+
+                                      <div className="bg-white p-3 rounded-xl border border-violet-100 flex flex-col justify-between">
+                                        <div>
+                                          <div className="text-[10px] font-bold uppercase text-slate-500 mb-1">
+                                            Perbandingan Kelompok Atas vs Bawah
+                                          </div>
+                                          <p className="text-slate-700">
+                                            Rata-rata Kelas: <b>{item.essay_analisis.rata_skor}</b> / {item.essay_analisis.bobot_maks}
+                                          </p>
+                                          <p className="text-emerald-700 mt-0.5">
+                                            Rata-rata Kel. Atas (27%): <b>{item.essay_analisis.rata_skor_atas}</b>
+                                          </p>
+                                          <p className="text-rose-700 mt-0.5">
+                                            Rata-rata Kel. Bawah (27%): <b>{item.essay_analisis.rata_skor_bawah}</b>
+                                          </p>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
                             </React.Fragment>
                           );
                         })
@@ -1762,8 +2015,17 @@ const AnalisisSoal = () => {
                     Matriks Jawaban Butir Soal &amp; Perolehan Skor Siswa
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Kotak <span className="text-emerald-600 font-bold">Hijau (1)</span> = Benar,{' '}
-                    <span className="text-rose-600 font-bold">Merah (0)</span> = Salah. Klik baris siswa untuk detail jawaban per nomor soal.
+                    Objektif: <span className="text-emerald-600 font-bold">Hijau (1)</span> = Benar,{' '}
+                    <span className="text-rose-600 font-bold">Merah (0)</span> = Salah.
+                    {hasEssay && (
+                      <>
+                        {' '}• Essay: <span className="text-emerald-600 font-bold">Hijau</span> = Skor Penuh,{' '}
+                        <span className="text-sky-600 font-bold">Biru</span> = Parsial,{' '}
+                        <span className="text-rose-600 font-bold">Merah (0)</span> = Nol,{' '}
+                        <span className="text-amber-600 font-bold">Kuning (?)</span> = Belum Dikoreksi.
+                      </>
+                    )}{' '}
+                    Klik baris siswa untuk rincian lengkap.
                   </p>
                 </div>
 
@@ -1796,8 +2058,10 @@ const AnalisisSoal = () => {
                       {(analysisData.butir_soal || []).map((q) => (
                         <th
                           key={q.question_id}
-                          className="sticky top-0 z-20 bg-slate-100 px-1.5 py-3 text-center min-w-[32px] border-b border-r border-slate-200"
-                          title={`Soal No. ${q.nomor_soal} (${q.tipe_soal}) — Kunci: ${q.kunci_jawaban}`}
+                          className={`sticky top-0 z-20 px-1.5 py-3 text-center min-w-[34px] border-b border-r border-slate-200 ${
+                            q.tipe_soal === 'ESSAY' ? 'bg-violet-100 text-violet-950' : 'bg-slate-100'
+                          }`}
+                          title={`Soal No. ${q.nomor_soal} (${q.tipe_soal}) — Bobot: ${q.bobot}`}
                         >
                           S{q.nomor_soal}
                         </th>
@@ -1817,6 +2081,11 @@ const AnalisisSoal = () => {
                       <th className="sticky top-0 z-20 bg-slate-100 px-2.5 py-3 text-center whitespace-nowrap border-b border-r border-slate-200">
                         Skor MJ
                       </th>
+                      {hasEssay && (
+                        <th className="sticky top-0 z-20 bg-violet-100 px-2.5 py-3 text-center text-violet-950 whitespace-nowrap border-b border-r border-slate-200">
+                          Skor Essay
+                        </th>
+                      )}
                       <th className="sticky top-0 z-20 bg-indigo-100 px-3 py-3 text-center text-indigo-950 whitespace-nowrap border-b border-r border-slate-200">
                         Nilai
                       </th>
@@ -1829,7 +2098,7 @@ const AnalisisSoal = () => {
                     {filteredMatriksSiswa.length === 0 ? (
                       <tr>
                         <td
-                          colSpan={10 + (analysisData.butir_soal?.length || 0)}
+                          colSpan={(hasEssay ? 11 : 10) + (analysisData.butir_soal?.length || 0)}
                           className="px-4 py-10 text-center text-slate-500"
                         >
                           Tidak ada data siswa yang cocok dengan pencarian.
@@ -1853,17 +2122,64 @@ const AnalisisSoal = () => {
                               </span>
                               <Eye size={12} className="text-slate-300 group-hover:text-indigo-600 shrink-0" />
                             </div>
-                            <div className="text-[10px] text-slate-400 font-mono">NIS: {siswa.nis}</div>
+                            <div className="flex items-center gap-1.5 text-[10px] text-slate-400 font-mono">
+                              <span>NIS: {siswa.nis}</span>
+                              {(siswa.essay_belum_dikoreksi || 0) > 0 && (
+                                <span className="font-sans px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded font-bold">
+                                  Esai belum koreksi
+                                </span>
+                              )}
+                            </div>
                           </td>
                           <td className="px-2.5 py-2.5 text-center font-bold whitespace-nowrap border-b border-r border-slate-100">
                             {siswa.kelas}
                           </td>
 
-                          {(siswa.jawaban_status || []).map((st, qIdx) => {
+                          {(analysisData.butir_soal || []).map((q, qIdx) => {
+                            const st = siswa.jawaban_status?.[qIdx] ?? 0;
                             const kodeJawab = siswa.jawaban_kode?.[qIdx] || '-';
+
+                            if (q.tipe_soal === 'ESSAY') {
+                              const isGraded = siswa.jawaban_graded?.[qIdx] !== false;
+                              const skorItem = Number(siswa.jawaban_skor?.[qIdx] ?? 0);
+                              const maxBobot = Number(q.bobot || 1);
+
+                              let badgeClass = 'bg-rose-100 text-rose-700';
+                              let displayText = '0';
+                              let tooltipText = `Soal Essay ${q.nomor_soal}: Skor 0 / ${maxBobot}`;
+
+                              if (!isGraded) {
+                                badgeClass = 'bg-amber-100 text-amber-800 border border-amber-300';
+                                displayText = '?';
+                                tooltipText = `Soal Essay ${q.nomor_soal}: Belum dikoreksi (skor sementara 0)`;
+                              } else if (skorItem >= maxBobot && maxBobot > 0) {
+                                badgeClass = 'bg-emerald-100 text-emerald-700';
+                                displayText = String(skorItem);
+                                tooltipText = `Soal Essay ${q.nomor_soal}: Skor Penuh (${skorItem}/${maxBobot})`;
+                              } else if (skorItem > 0) {
+                                badgeClass = 'bg-sky-100 text-sky-700';
+                                displayText = String(skorItem);
+                                tooltipText = `Soal Essay ${q.nomor_soal}: Skor Parsial (${skorItem}/${maxBobot})`;
+                              }
+
+                              return (
+                                <td
+                                  key={q.question_id}
+                                  className="px-1 py-2 text-center border-b border-r border-slate-100"
+                                  title={tooltipText}
+                                >
+                                  <span
+                                    className={`inline-flex items-center justify-center min-w-[26px] h-6 px-1 rounded text-[11px] font-bold ${badgeClass}`}
+                                  >
+                                    {displayText}
+                                  </span>
+                                </td>
+                              );
+                            }
+
                             return (
                               <td
-                                key={qIdx}
+                                key={q.question_id}
                                 className="px-1 py-2 text-center border-b border-r border-slate-100"
                                 title={`Soal ${qIdx + 1}: ${st === 1 ? 'Benar' : 'Salah'} (Pilihan: ${kodeJawab})`}
                               >
@@ -1895,6 +2211,11 @@ const AnalisisSoal = () => {
                           <td className="px-2.5 py-2.5 text-center font-medium border-b border-r border-slate-100">
                             {siswa.skor_mj}
                           </td>
+                          {hasEssay && (
+                            <td className="px-2.5 py-2.5 text-center font-bold text-violet-800 bg-violet-50/40 border-b border-r border-slate-100">
+                              {siswa.skor_essay ?? 0}
+                            </td>
+                          )}
                           <td className="px-3 py-2.5 text-center font-extrabold text-indigo-950 bg-indigo-50/50 border-b border-r border-slate-100">
                             {siswa.nilai_akhir}
                           </td>
@@ -1969,8 +2290,12 @@ const AnalisisSoal = () => {
                 <p className="text-lg font-black text-emerald-700">{selectedStudentMatrix.jumlah_benar}</p>
               </div>
               <div className="bg-white p-2.5 rounded-xl border border-slate-200">
-                <p className="text-[10px] font-bold text-slate-400 uppercase">Jawaban Salah</p>
-                <p className="text-lg font-black text-rose-600">{selectedStudentMatrix.jumlah_salah}</p>
+                <p className="text-[10px] font-bold text-slate-400 uppercase">
+                  {hasEssay ? 'Skor Essay' : 'Jawaban Salah'}
+                </p>
+                <p className={`text-lg font-black ${hasEssay ? 'text-violet-700' : 'text-rose-600'}`}>
+                  {hasEssay ? (selectedStudentMatrix.skor_essay ?? 0) : selectedStudentMatrix.jumlah_salah}
+                </p>
               </div>
               <div className="bg-white p-2.5 rounded-xl border border-slate-200">
                 <p className="text-[10px] font-bold text-slate-400 uppercase">Nilai Ujian</p>
@@ -1984,7 +2309,7 @@ const AnalisisSoal = () => {
               </div>
             </div>
 
-            <div className="overflow-y-auto flex-1 p-4">
+            <div className="overflow-y-auto flex-1 p-4 space-y-4">
               <div className="overflow-x-auto border border-slate-200 rounded-xl">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead>
@@ -1993,14 +2318,18 @@ const AnalisisSoal = () => {
                       <th className="py-2.5 px-3 text-center w-16">Tipe</th>
                       <th className="py-2.5 px-3">Ringkasan Soal</th>
                       <th className="py-2.5 px-3 text-center">Kunci</th>
-                      <th className="py-2.5 px-3 text-center">Jawaban Siswa</th>
+                      <th className="py-2.5 px-3 text-center">Jawaban / Skor</th>
                       <th className="py-2.5 px-3 text-center">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {(analysisData.butir_soal || []).map((q, qIdx) => {
+                      const isEssay = q.tipe_soal === 'ESSAY';
                       const isBenar = selectedStudentMatrix.jawaban_status?.[qIdx] === 1;
                       const kodeSiswa = selectedStudentMatrix.jawaban_kode?.[qIdx] || '-';
+                      const isGraded = selectedStudentMatrix.jawaban_graded?.[qIdx] !== false;
+                      const skorItem = Number(selectedStudentMatrix.jawaban_skor?.[qIdx] ?? 0);
+
                       return (
                         <tr key={q.question_id} className="hover:bg-slate-50">
                           <td className="py-2 px-3 text-center font-bold text-slate-700">{q.nomor_soal}</td>
@@ -2009,7 +2338,25 @@ const AnalisisSoal = () => {
                           <td className="py-2 px-3 text-center font-bold text-indigo-700">{q.kunci_jawaban}</td>
                           <td className="py-2 px-3 text-center font-bold text-slate-800">{kodeSiswa}</td>
                           <td className="py-2 px-3 text-center">
-                            {isBenar ? (
+                            {isEssay ? (
+                              !isGraded ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                                  Belum Koreksi (0)
+                                </span>
+                              ) : skorItem >= Number(q.bobot || 1) ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                                  Skor Penuh
+                                </span>
+                              ) : skorItem > 0 ? (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700">
+                                  Parsial
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">
+                                  Skor 0
+                                </span>
+                              )
+                            ) : isBenar ? (
                               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
                                 Benar (1)
                               </span>
@@ -2025,6 +2372,41 @@ const AnalisisSoal = () => {
                   </tbody>
                 </table>
               </div>
+
+              {/* Bagian Rincian Teks Jawaban Essay Siswa */}
+              {hasEssay && (
+                <div className="space-y-2.5">
+                  <h4 className="text-xs font-bold text-violet-950 uppercase tracking-wider flex items-center gap-1.5">
+                    <FileText size={14} className="text-violet-600" />
+                    <span>Rincian Jawaban Esai / Uraian Siswa</span>
+                  </h4>
+                  {(analysisData.butir_soal || []).map((q, qIdx) => {
+                    if (q.tipe_soal !== 'ESSAY') return null;
+                    const teksJawab = selectedStudentMatrix.jawaban_teks?.[qIdx] || '';
+                    const isGraded = selectedStudentMatrix.jawaban_graded?.[qIdx] !== false;
+                    const skorItem = Number(selectedStudentMatrix.jawaban_skor?.[qIdx] ?? 0);
+
+                    return (
+                      <div key={q.question_id} className="p-3.5 rounded-xl border border-violet-200 bg-violet-50/30 text-xs space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-800">
+                            Soal No. {q.nomor_soal}: {q.teks_soal}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-lg bg-violet-100 text-violet-900 font-bold shrink-0">
+                            {isGraded ? `Skor: ${skorItem} / ${q.bobot}` : 'Belum Dikoreksi (0)'}
+                          </span>
+                        </div>
+                        <div className="bg-white p-2.5 rounded-lg border border-slate-200 text-slate-700 whitespace-pre-line">
+                          <span className="block text-[10px] font-bold uppercase text-slate-400 mb-0.5">
+                            Jawaban Siswa:
+                          </span>
+                          {teksJawab || <em className="text-slate-400">Tidak dijawab oleh siswa</em>}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex justify-end shrink-0">
@@ -2113,7 +2495,6 @@ const AnalisisSoal = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              {/* Pengalih Cepat Jenis Dokumen Cetak */}
               <div className="inline-flex bg-slate-800 p-1 rounded-lg border border-slate-700 text-xs">
                 <button
                   type="button"
@@ -2189,6 +2570,12 @@ const AnalisisSoal = () => {
                   </div>
                 </div>
 
+                {ungradedEssayCount > 0 && (
+                  <div className="mb-2.5 px-2.5 py-1.5 rounded border border-amber-400 bg-amber-50 text-[10px] font-semibold text-amber-950">
+                    Catatan: Masih terdapat {ungradedEssayCount} siswa yang jawaban esainya belum dikoreksi (skor sementara dihitung 0).
+                  </div>
+                )}
+
                 {/* 5 Ringkasan Statistik Ujian */}
                 <div className="grid grid-cols-5 gap-2 mb-3 text-center text-[10px]">
                   <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
@@ -2207,7 +2594,7 @@ const AnalisisSoal = () => {
                     <div className="text-[9px] text-slate-500">Varians: {stat.varians_total}</div>
                   </div>
                   <div className="border border-slate-300 rounded p-1.5 bg-slate-50/70">
-                    <div className="text-slate-500 font-semibold">Reliabilitas KR-20</div>
+                    <div className="text-slate-500 font-semibold">Reliabilitas ({reliabilitasLabel})</div>
                     <div className="font-extrabold text-xs mt-0.5">{stat.reliabilitas_ujian?.kr_20}</div>
                     <div className="text-[9px] text-slate-600 font-semibold">{stat.reliabilitas_ujian?.kategori}</div>
                   </div>
@@ -2223,10 +2610,10 @@ const AnalisisSoal = () => {
                   <thead>
                     <tr className="bg-slate-200 text-slate-900 font-bold">
                       <th className="border border-slate-400 py-1.5 px-1 text-center w-7">No</th>
-                      <th className="border border-slate-400 py-1.5 px-1 text-center w-9">Tipe</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-10">Tipe</th>
                       <th className="border border-slate-400 py-1.5 px-2 text-left">Ringkasan Butir Soal</th>
-                      <th className="border border-slate-400 py-1.5 px-1 text-center w-10">Kunci</th>
-                      <th className="border border-slate-400 py-1.5 px-1 text-center w-11">B / S</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-12">Kunci</th>
+                      <th className="border border-slate-400 py-1.5 px-1 text-center w-14">B/S • Rata²</th>
                       <th className="border border-slate-400 py-1.5 px-1 text-center w-16">Kesukaran (P)</th>
                       <th className="border border-slate-400 py-1.5 px-1 text-center w-16">Daya Beda (D)</th>
                       <th className="border border-slate-400 py-1.5 px-1 text-center w-16">Validitas (r)</th>
@@ -2243,7 +2630,9 @@ const AnalisisSoal = () => {
                         </td>
                         <td className="border border-slate-400 py-1 px-1 text-center font-bold">{item.kunci_jawaban}</td>
                         <td className="border border-slate-400 py-1 px-1 text-center">
-                          {item.jumlah_benar}/{item.jumlah_salah}
+                          {item.tipe_soal === 'ESSAY'
+                            ? `${item.rata_skor}/${item.bobot}`
+                            : `${item.jumlah_benar}/${item.jumlah_salah}`}
                         </td>
                         <td className="border border-slate-400 py-1 px-1 text-center">
                           <div className="font-bold">{item.kesukaran?.indeks}</div>
@@ -2266,7 +2655,7 @@ const AnalisisSoal = () => {
                 </table>
 
                 <p className="text-[8.5px] text-slate-500 mt-1.5">
-                  Keterangan: P = Tingkat Kesukaran (&lt;0,30 Sukar; 0,30–0,70 Sedang; &gt;0,70 Mudah) | D = Daya Pembeda (≥0,20 Layak) | r = Validitas Point-Biserial (≥0,30 Valid).
+                  Keterangan: P = Tingkat Kesukaran (&lt;0,30 Sukar; 0,30–0,70 Sedang; &gt;0,70 Mudah) | D = Daya Pembeda (≥0,20 Layak) | r = Validitas Butir (≥0,30 Valid).
                 </p>
 
                 {renderTandaTangan()}
@@ -2313,6 +2702,9 @@ const AnalisisSoal = () => {
                         {cIdx === soalChunks.length - 1 && (
                           <>
                             <th className="border border-slate-400 py-1 px-1 text-center w-9">B/S</th>
+                            {hasEssay && (
+                              <th className="border border-slate-400 py-1 px-1 text-center w-11">Esai</th>
+                            )}
                             <th className="border border-slate-400 py-1 px-1 text-center w-11">Nilai</th>
                             <th className="border border-slate-400 py-1 px-1 text-center w-14">Status</th>
                           </>
@@ -2326,7 +2718,29 @@ const AnalisisSoal = () => {
                           <td className="border border-slate-400 py-1 px-1.5 font-semibold truncate max-w-[170px]">{s.nama}</td>
                           <td className="border border-slate-400 py-1 px-1 text-center font-bold">{s.kelas}</td>
                           {chunk.items.map((q, offset) => {
-                            const st = s.jawaban_status?.[chunk.startIdx + offset] ?? 0;
+                            const absIdx = chunk.startIdx + offset;
+                            if (q.tipe_soal === 'ESSAY') {
+                              const isGraded = s.jawaban_graded?.[absIdx] !== false;
+                              const skorItem = Number(s.jawaban_skor?.[absIdx] ?? 0);
+                              const maxB = Number(q.bobot || 1);
+                              const cellClass = !isGraded
+                                ? 'bg-amber-50 text-amber-800'
+                                : skorItem >= maxB
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : skorItem > 0
+                                ? 'bg-sky-50 text-sky-800'
+                                : 'bg-rose-50 text-rose-700';
+                              return (
+                                <td
+                                  key={q.question_id}
+                                  className={`border border-slate-400 py-1 px-0.5 text-center font-bold ${cellClass}`}
+                                >
+                                  {isGraded ? skorItem : '?'}
+                                </td>
+                              );
+                            }
+
+                            const st = s.jawaban_status?.[absIdx] ?? 0;
                             return (
                               <td
                                 key={q.question_id}
@@ -2343,6 +2757,11 @@ const AnalisisSoal = () => {
                               <td className="border border-slate-400 py-1 px-1 text-center">
                                 {s.jumlah_benar}/{s.jumlah_salah}
                               </td>
+                              {hasEssay && (
+                                <td className="border border-slate-400 py-1 px-1 text-center font-semibold">
+                                  {s.skor_essay ?? 0}
+                                </td>
+                              )}
                               <td className="border border-slate-400 py-1 px-1 text-center font-bold">
                                 {s.nilai_akhir}
                               </td>
@@ -2357,7 +2776,8 @@ const AnalisisSoal = () => {
                   </table>
 
                   <p className="text-[8.5px] text-slate-500 mt-1.5">
-                    Keterangan: Angka <strong>1</strong> = Jawaban Benar, Angka <strong>0</strong> = Jawaban Salah / Kosong.
+                    Keterangan: Objektif (<strong>1</strong> = Benar, <strong>0</strong> = Salah/Kosong)
+                    {hasEssay ? ' | Essay (Angka = Skor diperoleh, ? = Belum dikoreksi)' : ''}.
                   </p>
 
                   {cIdx === soalChunks.length - 1 && renderTandaTangan()}

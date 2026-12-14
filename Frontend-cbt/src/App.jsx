@@ -24,6 +24,7 @@ import CbtArena from './pages/exams/CbtArena';
 import HasilKelas from './pages/hasil/HasilKelas';
 import DaftarHasilUjian from './pages/hasil/DaftarHasilUjian';
 import DetailSiswa from './pages/hasil/DetailSiswa';
+import KoreksiEssay from './pages/hasil/KoreksiEssay';
 import FullActivityLog from './pages/exams/FullActivityLog';
 import KehadiranUjian from './pages/hasil/KehadiranUjian';
 import AnalisisSoal from './pages/hasil/AnalisisSoal';
@@ -150,6 +151,7 @@ function App() {
                 <Route path="/hasil/ujian" element={<DaftarHasilUjian />} />
                 <Route path="/hasil/kehadiran" element={<KehadiranUjian />} />
                 <Route path="/hasil/kelas/:exam_id" element={<HasilKelas />} />
+                <Route path="/hasil/koreksi-essay/:exam_id" element={<KoreksiEssay />} />
                 <Route path="/hasil/siswa-detail/:student_exam_id" element={<DetailSiswa />} />
                 <Route path="/hasil/analisis" element={<AnalisisSoal />} />
                 <Route path="/hasil/analisis/:exam_id" element={<AnalisisSoal />} />

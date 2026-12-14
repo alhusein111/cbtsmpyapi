@@ -6,7 +6,7 @@ import {
   Search, Filter, Calendar, Clock, Users, ChevronRight,
   Download, Eye, BarChart2, AlertCircle, BookOpen,
   LayoutGrid, List, CheckCircle, Table2, Layers, RotateCcw,
-  ClipboardCheck, FileSpreadsheet
+  ClipboardCheck, FileSpreadsheet, Edit3
 } from 'lucide-react';
 import { notifySuccess, notifyWarning, notifyError } from '../../utils/alertHelper';
 
@@ -36,6 +36,7 @@ const DaftarHasilUjian = () => {
 
   // State Data & UI
   const [exams, setExams] = useState([]);
+  const [essayInfoMap, setEssayInfoMap] = useState({});
   const [loading, setLoading] = useState(true);
   const [downloadingId, setDownloadingId] = useState(null);
   const [viewMode, setViewMode] = useState('card');
@@ -91,7 +92,39 @@ const DaftarHasilUjian = () => {
 
         const ujianRes = await api.get('/api/admin/hasil/daftar-ujian', { params });
         if (isMounted && ujianRes.data?.success) {
-          setExams(ujianRes.data.data || []);
+          const examList = ujianRes.data.data || [];
+          setExams(examList);
+
+          // Jika endpoint daftar-ujian belum menyertakan metadata esai, cek secara paralel di latar belakang
+          const needEssayLookup = examList.filter(
+            (ex) => ex.jumlah_soal_essay === undefined && ex.has_essay === undefined
+          );
+
+          if (needEssayLookup.length > 0) {
+            Promise.allSettled(
+              needEssayLookup.map((ex) => api.get(`/api/admin/hasil/koreksi-essay/${ex.id}`))
+            ).then((results) => {
+              if (!isMounted) return;
+              const nextMap = {};
+              results.forEach((r, idx) => {
+                const exId = needEssayLookup[idx].id;
+                if (r.status === 'fulfilled' && r.value?.data?.success) {
+                  const payload = r.value.data.data || {};
+                  const soalEssay = Array.isArray(payload.soal_essay) ? payload.soal_essay : [];
+                  const siswaArr = Array.isArray(payload.siswa) ? payload.siswa : [];
+                  const siswaBelum = siswaArr.filter(
+                    (st) => Number(st.essay_belum_dikoreksi || 0) > 0
+                  ).length;
+
+                  nextMap[exId] = {
+                    jumlah_soal_essay: soalEssay.length,
+                    siswa_belum_dikoreksi: siswaBelum
+                  };
+                }
+              });
+              setEssayInfoMap((prev) => ({ ...prev, ...nextMap }));
+            });
+          }
         }
       } catch (err) {
         console.error('Error fetch daftar ujian:', err);
@@ -119,15 +152,37 @@ const DaftarHasilUjian = () => {
     return new Date(dateString).toLocaleDateString('id-ID', options);
   };
 
+  // Gabungkan info jumlah soal esai & siswa belum dikoreksi ke daftar ujian
+  const enrichedExams = useMemo(() => {
+    return exams.map((exam) => {
+      const lookup = essayInfoMap[exam.id] || {};
+      const jumlahSoalEssay = Number(
+        exam.jumlah_soal_essay ?? lookup.jumlah_soal_essay ?? (exam.has_essay ? 1 : 0)
+      );
+      const siswaBelumDikoreksi = Number(
+        exam.siswa_belum_dikoreksi ??
+          exam.essay_belum_dikoreksi ??
+          lookup.siswa_belum_dikoreksi ??
+          0
+      );
+
+      return {
+        ...exam,
+        jumlah_soal_essay: jumlahSoalEssay,
+        siswa_belum_dikoreksi: siswaBelumDikoreksi
+      };
+    });
+  }, [exams, essayInfoMap]);
+
   // Daftar Opsi Unik untuk Filter
   const uniqueMapel = useMemo(
-    () => [...new Set(exams.map((e) => e.mapel).filter(Boolean))],
-    [exams]
+    () => [...new Set(enrichedExams.map((e) => e.mapel).filter(Boolean))],
+    [enrichedExams]
   );
 
   const uniqueRombel = useMemo(() => {
     const map = new Map();
-    exams.forEach((exam) => {
+    enrichedExams.forEach((exam) => {
       (exam.daftar_kelas || []).forEach((cls) => {
         if (filterTingkat === 'ALL' || String(cls.tingkat) === String(filterTingkat)) {
           map.set(String(cls.id), cls);
@@ -137,11 +192,11 @@ const DaftarHasilUjian = () => {
     return Array.from(map.values()).sort((a, b) =>
       String(a.nama_kelas).localeCompare(String(b.nama_kelas), 'id', { numeric: true })
     );
-  }, [exams, filterTingkat]);
+  }, [enrichedExams, filterTingkat]);
 
   // Logika Filter Data
   const filteredExams = useMemo(() => {
-    return exams.filter((exam) => {
+    return enrichedExams.filter((exam) => {
       const q = searchTerm.toLowerCase();
       const matchSearch =
         (exam.judul && exam.judul.toLowerCase().includes(q)) ||
@@ -168,10 +223,13 @@ const DaftarHasilUjian = () => {
       if (filterStatus === 'SELESAI') matchStatus = isSelesaiSemua;
       if (filterStatus === 'PROSES') matchStatus = !isSelesaiSemua && !isBelumUjian;
       if (filterStatus === 'BELUM') matchStatus = isBelumUjian;
+      if (filterStatus === 'PENDING_ESSAY') {
+        matchStatus = exam.jumlah_soal_essay > 0 && exam.siswa_belum_dikoreksi > 0;
+      }
 
       return matchSearch && matchTingkat && matchRombel && matchMapel && matchStatus;
     });
-  }, [exams, searchTerm, filterTingkat, filterRombel, filterMapel, filterStatus]);
+  }, [enrichedExams, searchTerm, filterTingkat, filterRombel, filterMapel, filterStatus]);
 
   // Ringkasan Statistik Dinamis
   const summaryStats = useMemo(() => {
@@ -179,7 +237,11 @@ const DaftarHasilUjian = () => {
     const totalPeserta = filteredExams.reduce((acc, e) => acc + (Number(e.total_peserta) || 0), 0);
     const totalSelesai = filteredExams.reduce((acc, e) => acc + (Number(e.selesai) || 0), 0);
     const persentase = totalPeserta > 0 ? Math.round((totalSelesai / totalPeserta) * 100) : 0;
-    return { totalUjian, totalPeserta, totalSelesai, persentase };
+    const totalPendingEssay = filteredExams.reduce(
+      (acc, e) => acc + (Number(e.siswa_belum_dikoreksi) || 0),
+      0
+    );
+    return { totalUjian, totalPeserta, totalSelesai, persentase, totalPendingEssay };
   }, [filteredExams]);
 
   const activeFilterCount = [
@@ -430,7 +492,7 @@ const DaftarHasilUjian = () => {
             Hasil Ujian &amp; Evaluasi
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Pantau hasil nilai peserta ujian, progres pengerjaan, dan analisis butir soal pada periode aktif.
+            Pantau hasil nilai peserta ujian, progres pengerjaan, koreksi esai, dan analisis butir soal pada periode aktif.
           </p>
         </div>
 
@@ -664,6 +726,7 @@ const DaftarHasilUjian = () => {
                 <option value="SELESAI">Selesai Semua</option>
                 <option value="PROSES">Sedang Berjalan</option>
                 <option value="BELUM">Belum Ada Peserta</option>
+                <option value="PENDING_ESSAY">Perlu Koreksi Esai</option>
               </select>
             </div>
           </div>
@@ -701,6 +764,8 @@ const DaftarHasilUjian = () => {
             const selesai = Number(exam.selesai) || 0;
             const persentaseSelesai = total > 0 ? Math.round((selesai / total) * 100) : 0;
             const isSelesaiSemua = total > 0 && selesai === total;
+            const hasEssay = exam.jumlah_soal_essay > 0;
+            const hasPendingEssay = hasEssay && exam.siswa_belum_dikoreksi > 0;
 
             return (
               <div
@@ -717,6 +782,19 @@ const DaftarHasilUjian = () => {
                       {exam.tipe_ujian && (
                         <span className="px-2 py-1 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600">
                           {exam.tipe_ujian}
+                        </span>
+                      )}
+                      {hasEssay && (
+                        <span
+                          className={`px-2 py-1 rounded-md text-[10px] font-bold ${
+                            hasPendingEssay
+                              ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                              : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                          }`}
+                        >
+                          {hasPendingEssay
+                            ? `Esai: ${exam.siswa_belum_dikoreksi} Perlu Koreksi`
+                            : `${exam.jumlah_soal_essay} Esai (Selesai)`}
                         </span>
                       )}
                     </div>
@@ -800,6 +878,21 @@ const DaftarHasilUjian = () => {
                     <CheckCircle size={17} />
                   </button>
 
+                  {hasEssay && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/hasil/koreksi-essay/${exam.id}`)}
+                      className={`p-2 rounded-lg border transition ${
+                        hasPendingEssay
+                          ? 'bg-amber-100 text-amber-900 border-amber-300 hover:bg-amber-200'
+                          : 'text-slate-600 hover:text-amber-800 hover:bg-amber-50 border-transparent hover:border-amber-200'
+                      }`}
+                      title="Koreksi & Penilaian Soal Esai"
+                    >
+                      <Edit3 size={17} />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => navigate(`/hasil/analisis/${exam.id}`)}
@@ -850,7 +943,7 @@ const DaftarHasilUjian = () => {
                   <th className="py-3.5 px-4">Tanggal &amp; Waktu</th>
                   <th className="py-3.5 px-4 w-48">Progres Peserta</th>
                   <th className="py-3.5 px-4 text-center">Status</th>
-                  <th className="py-3.5 px-4 text-center w-52">Aksi</th>
+                  <th className="py-3.5 px-4 text-center w-60">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -859,6 +952,8 @@ const DaftarHasilUjian = () => {
                   const selesai = Number(exam.selesai) || 0;
                   const persentaseSelesai = total > 0 ? Math.round((selesai / total) * 100) : 0;
                   const isSelesaiSemua = total > 0 && selesai === total;
+                  const hasEssay = exam.jumlah_soal_essay > 0;
+                  const hasPendingEssay = hasEssay && exam.siswa_belum_dikoreksi > 0;
 
                   return (
                     <tr key={exam.id} className="hover:bg-slate-50/80 transition">
@@ -873,6 +968,19 @@ const DaftarHasilUjian = () => {
                           {exam.tipe_ujian && (
                             <span className="inline-block px-1.5 py-0.5 bg-slate-100 text-slate-600 font-semibold text-[10px] rounded">
                               {exam.tipe_ujian}
+                            </span>
+                          )}
+                          {hasEssay && (
+                            <span
+                              className={`inline-block px-1.5 py-0.5 font-bold text-[10px] rounded ${
+                                hasPendingEssay
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-emerald-50 text-emerald-700'
+                              }`}
+                            >
+                              {hasPendingEssay
+                                ? `Koreksi Esai (${exam.siswa_belum_dikoreksi})`
+                                : `${exam.jumlah_soal_essay} Esai`}
                             </span>
                           )}
                         </div>
@@ -942,6 +1050,22 @@ const DaftarHasilUjian = () => {
                           >
                             <CheckCircle size={15} />
                           </button>
+
+                          {hasEssay && (
+                            <button
+                              type="button"
+                              onClick={() => navigate(`/hasil/koreksi-essay/${exam.id}`)}
+                              className={`w-8 h-8 flex items-center justify-center rounded-lg transition ${
+                                hasPendingEssay
+                                  ? 'bg-amber-200 hover:bg-amber-300 text-amber-950'
+                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800'
+                              }`}
+                              title="Koreksi & Penilaian Soal Esai"
+                            >
+                              <Edit3 size={15} />
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => navigate(`/hasil/analisis/${exam.id}`)}
@@ -950,6 +1074,7 @@ const DaftarHasilUjian = () => {
                           >
                             <BarChart2 size={15} />
                           </button>
+
                           <button
                             type="button"
                             onClick={() => handleDownloadExcelPerUjian(exam)}
@@ -963,6 +1088,7 @@ const DaftarHasilUjian = () => {
                               <Download size={15} />
                             )}
                           </button>
+
                           <button
                             type="button"
                             onClick={() => navigate(`/hasil/kelas/${exam.id}`)}

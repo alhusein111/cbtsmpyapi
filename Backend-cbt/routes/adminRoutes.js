@@ -186,6 +186,8 @@ router.get('/hasil/siswa/:student_exam_id', safeHandler(hasilController.getDetai
 router.get('/hasil/siswa-detail/:student_exam_id', safeHandler(hasilController.getDetailSiswaUjian, 'getDetailSiswaUjian'));
 router.get('/hasil/kehadiran/:exam_id', safeHandler(hasilController.getKehadiranUjian, 'getKehadiranUjian'));
 router.get('/hasil/rekap-global', safeHandler(hasilController.getRekapMatriksGlobal, 'getRekapMatriksGlobal'));
+router.get('/hasil/koreksi-essay/:exam_id', safeHandler(hasilController.getKoreksiEssayByExam, 'getKoreksiEssayByExam'));
+router.post('/hasil/koreksi-essay/:exam_id/simpan', safeHandler(hasilController.simpanSkorEssay, 'simpanSkorEssay'));
 
 // Rute Analisis Butir Soal (Aman karena sudah melewati verifyToken)
 router.get('/exams/:exam_id/analysis', analysisCtrl.getAnalysisReport);

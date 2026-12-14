@@ -203,12 +203,14 @@ const getHomeroomData = async (req, res) => {
             ORDER BY s.nama ASC
         `, [academic_year_id, academic_year_id, class_id]);
 
-        // 2. Ringkasan Nilai Raport Siswa pada Periode Ujian Aktif (untuk generator catatan cerdas)
+        // 2. Ringkasan Nilai Raport Siswa pada Periode Ujian Aktif (berbasis kelas aktif siswa saat ini)
         const [gradeRows] = await db.query(`
             SELECT g.siswa_id, g.nilai_raport, sub.nama_mapel
             FROM student_grades g
+            JOIN users_siswa s ON g.siswa_id = s.id
             JOIN subjects sub ON g.subject_id = sub.id
-            WHERE g.class_id = ?
+            WHERE s.class_id = ?
+              AND s.status = 'Aktif'
               AND g.academic_year_id = ?
               AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
               AND g.nilai_raport IS NOT NULL
@@ -284,6 +286,7 @@ const saveHomeroomData = async (req, res) => {
             (siswa_id, class_id, academic_year_id, sakit, izin, alpa, catatan_wali_kelas, is_absensi_saved, status_keputusan, deskripsi_keputusan)
             VALUES ?
             ON DUPLICATE KEY UPDATE
+            class_id = VALUES(class_id),
             sakit = VALUES(sakit),
             izin = VALUES(izin),
             alpa = VALUES(alpa),
@@ -345,19 +348,36 @@ const saveStudentExtracurriculars = async (req, res) => {
     try {
         await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.body.academic_year_id);
-        if (!ekskul_data || ekskul_data.length === 0) {
+        if (!Array.isArray(ekskul_data) || ekskul_data.length === 0) {
             return res.json({ success: true, message: 'Tidak ada data ekskul yang disimpan.' });
         }
 
+        const studentIds = [...new Set(ekskul_data.map(d => Number(d.siswa_id)).filter(Boolean))];
+        if (studentIds.length === 0) {
+            return res.json({ success: true, message: 'Tidak ada data ekskul yang disimpan.' });
+        }
+
+        // Cari record berdasarkan (siswa_id, academic_year_id) sesuai UNIQUE KEY unique_record agar aman bagi siswa pindahan
         const [homeroomRecords] = await db.query(
-            'SELECT id, siswa_id FROM homeroom_records WHERE class_id = ? AND academic_year_id = ?',
-            [class_id, academic_year_id]
+            'SELECT id, siswa_id, class_id FROM homeroom_records WHERE siswa_id IN (?) AND academic_year_id = ?',
+            [studentIds, academic_year_id]
         );
 
         const homeroomMap = {};
+        const outdatedHrIds = [];
         homeroomRecords.forEach(record => {
             homeroomMap[record.siswa_id] = record.id;
+            if (String(record.class_id) !== String(class_id)) {
+                outdatedHrIds.push(record.id);
+            }
         });
+
+        if (outdatedHrIds.length > 0) {
+            await db.query(
+                'UPDATE homeroom_records SET class_id = ? WHERE id IN (?)',
+                [class_id, outdatedHrIds]
+            );
+        }
 
         const values = [];
         for (const data of ekskul_data) {
@@ -365,7 +385,9 @@ const saveStudentExtracurriculars = async (req, res) => {
             if (!hr_id) {
                 // Pembuatan record induk otomatis saat simpan ekskul TIDAK menandai absensi sudah diisi (is_absensi_saved = 0)
                 const [insertHR] = await db.query(
-                    'INSERT INTO homeroom_records (siswa_id, class_id, academic_year_id, sakit, izin, alpa, is_absensi_saved) VALUES (?, ?, ?, 0, 0, 0, 0)',
+                    `INSERT INTO homeroom_records (siswa_id, class_id, academic_year_id, sakit, izin, alpa, is_absensi_saved)
+                     VALUES (?, ?, ?, 0, 0, 0, 0)
+                     ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id), class_id = VALUES(class_id)`,
                     [data.siswa_id, class_id, academic_year_id]
                 );
                 hr_id = insertHR.insertId;
@@ -488,13 +510,11 @@ const getLegerData = async (req, res) => {
         };
 
         const targetClassIdStr = String(class_id);
-        const classExamIds = [];
         const subjectMap = new Map();
 
         examRows.forEach(ex => {
             const kelasIds = parseKelasPeserta(ex.kelas_peserta);
             if (kelasIds.includes(targetClassIdStr)) {
-                classExamIds.push(ex.exam_id);
                 if (!subjectMap.has(String(ex.subject_id))) {
                     subjectMap.set(String(ex.subject_id), {
                         id: ex.subject_id,
@@ -513,12 +533,14 @@ const getLegerData = async (req, res) => {
             [class_id]
         );
 
-        // 3. Ambil nilai raport (katrol) & nilai ujian tersimpan dari student_grades
+        // 3. Ambil nilai raport (katrol) & nilai ujian tersimpan seluruh siswa aktif di kelas ini
         const [grades] = await db.query(`
             SELECT g.siswa_id, g.subject_id, g.nilai_ujian, g.nilai_raport, sub.nama_mapel
             FROM student_grades g
+            JOIN users_siswa s ON g.siswa_id = s.id
             JOIN subjects sub ON g.subject_id = sub.id
-            WHERE g.class_id = ?
+            WHERE s.class_id = ?
+              AND s.status = 'Aktif'
               AND g.academic_year_id = ?
               AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
         `, [class_id, academic_year_id, baseTipe, baseTipe]);
@@ -537,9 +559,9 @@ const getLegerData = async (req, res) => {
             a.nama_mapel.localeCompare(b.nama_mapel)
         );
 
-        // 4. Ambil nilai asli CBT langsung dari student_exams (untuk ujian kelas pada periode aktif)
+        // 4. Ambil nilai asli CBT langsung dari student_exams (mencakup riwayat ujian dari kelas asal siswa pindahan)
         const cbtScoreMap = {};
-        if (classExamIds.length > 0 && students.length > 0) {
+        if (students.length > 0) {
             const studentIds = students.map(s => s.siswa_id);
             const [cbtRows] = await db.query(`
                 SELECT 
@@ -548,23 +570,31 @@ const getLegerData = async (req, res) => {
                     ROUND(AVG(se.nilai_akhir), 2) AS nilai_cbt
                 FROM student_exams se
                 JOIN exams e ON se.exam_id = e.id
-                WHERE se.exam_id IN (?)
-                  AND se.siswa_id IN (?)
+                JOIN exam_types et ON e.exam_type_id = et.id
+                WHERE se.siswa_id IN (?)
+                  AND e.academic_year_id = ?
+                  AND (
+                    UPPER(et.kode_ujian) = ?
+                    OR UPPER(et.nama_ujian) LIKE CONCAT('%', ?, '%')
+                    OR UPPER(et.nama_ujian) = UPPER(?)
+                  )
                   AND se.status = 'Selesai'
                   AND se.nilai_akhir IS NOT NULL
                 GROUP BY se.siswa_id, e.subject_id
-            `, [classExamIds, studentIds]);
+            `, [studentIds, academic_year_id, baseTipe, baseTipe, rawTipeUjian]);
 
             cbtRows.forEach(r => {
                 cbtScoreMap[`${r.siswa_id}_${r.subject_id}`] = Number(r.nilai_cbt);
             });
         }
 
-        // 5. Ambil data absensi dari homeroom_records
-        const [homeroom] = await db.query(
-            'SELECT siswa_id, sakit, izin, alpa FROM homeroom_records WHERE class_id = ? AND academic_year_id = ?',
-            [class_id, academic_year_id]
-        );
+        // 5. Ambil data absensi dari homeroom_records berbasis siswa aktif kelas ini
+        const [homeroom] = await db.query(`
+            SELECT h.siswa_id, h.sakit, h.izin, h.alpa
+            FROM homeroom_records h
+            JOIN users_siswa s ON h.siswa_id = s.id
+            WHERE s.class_id = ? AND s.status = 'Aktif' AND h.academic_year_id = ?
+        `, [class_id, academic_year_id]);
 
         // 6. Susun baris leger per siswa
         const legerData = students.map(student => {

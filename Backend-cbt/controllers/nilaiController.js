@@ -271,7 +271,6 @@ const getNilaiKelas = async (req, res) => {
                     WHERE se.siswa_id = s.id
                       AND e.subject_id = ?
                       AND e.academic_year_id = ?
-                      AND JSON_CONTAINS(e.kelas_peserta, CAST(? AS CHAR))
                       AND (
                         UPPER(et.kode_ujian) = ?
                         OR UPPER(et.nama_ujian) LIKE CONCAT('%', ?, '%')
@@ -292,7 +291,7 @@ const getNilaiKelas = async (req, res) => {
         `;
 
         const [rows] = await db.query(query, [
-            subject_id, academic_year_id, String(class_id), baseTipe, baseTipe, rawTipeUjian,
+            subject_id, academic_year_id, baseTipe, baseTipe, rawTipeUjian,
             subject_id, academic_year_id, baseTipe, baseTipe,
             class_id
         ]);
@@ -355,6 +354,7 @@ const simpanNilaiGuru = async (req, res) => {
             (siswa_id, subject_id, class_id, academic_year_id, tipe_ujian, nilai_ujian, nilai_raport, deskripsi_pengetahuan)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON DUPLICATE KEY UPDATE 
+            class_id = VALUES(class_id),
             nilai_ujian = COALESCE(VALUES(nilai_ujian), nilai_ujian),
             nilai_raport = VALUES(nilai_raport),
             deskripsi_pengetahuan = VALUES(deskripsi_pengetahuan)
@@ -439,6 +439,7 @@ const simpanNilaiBulk = async (req, res) => {
             (siswa_id, subject_id, class_id, academic_year_id, tipe_ujian, nilai_ujian, nilai_raport, deskripsi_pengetahuan)
             VALUES ?
             ON DUPLICATE KEY UPDATE 
+            class_id = VALUES(class_id),
             nilai_ujian = COALESCE(VALUES(nilai_ujian), nilai_ujian),
             nilai_raport = VALUES(nilai_raport),
             deskripsi_pengetahuan = VALUES(deskripsi_pengetahuan)
@@ -507,7 +508,6 @@ const terapkanTpMassal = async (req, res) => {
                         WHERE se.siswa_id = s.id
                           AND e.subject_id = ?
                           AND e.academic_year_id = ?
-                          AND JSON_CONTAINS(e.kelas_peserta, CAST(? AS CHAR))
                           AND (
                             UPPER(et.kode_ujian) = ?
                             OR UPPER(et.nama_ujian) LIKE CONCAT('%', ?, '%')
@@ -524,7 +524,7 @@ const terapkanTpMassal = async (req, res) => {
                 WHERE s.class_id = ?
                   AND s.status = 'Aktif'
             `, [
-                subject_id, academic_year_id, String(cid), baseTipe, baseTipe,
+                subject_id, academic_year_id, baseTipe, baseTipe,
                 subject_id, academic_year_id, baseTipe, baseTipe,
                 cid
             ]);
@@ -571,6 +571,7 @@ const terapkanTpMassal = async (req, res) => {
             (siswa_id, subject_id, class_id, academic_year_id, tipe_ujian, nilai_ujian, nilai_raport, deskripsi_pengetahuan)
             VALUES ?
             ON DUPLICATE KEY UPDATE 
+            class_id = VALUES(class_id),
             nilai_ujian = COALESCE(VALUES(nilai_ujian), nilai_ujian),
             nilai_raport = VALUES(nilai_raport),
             deskripsi_pengetahuan = VALUES(deskripsi_pengetahuan)

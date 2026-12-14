@@ -17,6 +17,6 @@ router.get('/cetak-sekelas', verifyToken, checkRole('admin', 'guru', 'kepala_sek
 router.get('/monitoring', verifyToken, checkRole('admin', 'guru', 'kepala_sekolah'), getMonitoringProgres);
 router.get('/monitoring/kelas/:class_id', verifyToken, checkRole('admin', 'guru', 'kepala_sekolah'), getMonitoringDetailKelas);
 router.get('/mapel-settings', verifyToken, checkRole('admin', 'guru', 'kepala_sekolah'), getMapelRaportSettings);
-router.put('/mapel-settings', verifyToken, checkRole('admin', 'guru'), saveMapelRaportSettings);
+router.put('/mapel-settings', verifyToken, checkRole('admin', 'kepala_sekolah'), saveMapelRaportSettings);
 
 module.exports = router;

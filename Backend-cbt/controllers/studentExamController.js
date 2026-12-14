@@ -909,7 +909,8 @@ const selesaiUjian = async (req, res) => {
                 }
             }
 
-            const isCorrect = poinSoal === bobot ? 1 : 0;
+            const isEssay = ['essay', 'uraian'].includes(type);
+            const isCorrect = isEssay ? null : (poinSoal === bobot ? 1 : 0);
             await connection.query(
                 'UPDATE student_answers SET is_correct = ?, score = ? WHERE id = ?',
                 [isCorrect, poinSoal, item.answer_id]

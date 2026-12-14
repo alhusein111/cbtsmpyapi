@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Save, Download, Upload, Sparkles, ArrowUpCircle, CopyCheck,
   Plus, Trash2, CheckCircle2, AlertCircle, BookOpen, Users, RefreshCw,
@@ -40,6 +41,10 @@ const buildDeskripsiKurmer = (nilaiAkhir, arrayTp, kkm) => {
 };
 
 const InputNilaiRaport = () => {
+  const [searchParams] = useSearchParams();
+  const initialClassIdRef = useRef(searchParams.get('class_id') || '');
+  const initialSubjectIdRef = useRef(searchParams.get('subject_id') || '');
+
   const [academicYearId, setAcademicYearId] = useState(localStorage.getItem('activeYearId') || '');
   const [academicYearText, setAcademicYearText] = useState(localStorage.getItem('activeYearText') || 'Memuat...');
 
@@ -118,7 +123,11 @@ const InputNilaiRaport = () => {
           setClassesList(clsList);
 
           if (clsList.length > 0) {
-            const validClass = clsList.find(c => String(c.id) === String(selectedClassId)) || clsList[0];
+            const preferredClassId = initialClassIdRef.current || selectedClassId;
+            if (initialClassIdRef.current) {
+              initialClassIdRef.current = '';
+            }
+            const validClass = clsList.find(c => String(c.id) === String(preferredClassId)) || clsList[0];
             setSelectedClassId(String(validClass.id));
           } else {
             setSelectedClassId('');
@@ -161,10 +170,12 @@ const InputNilaiRaport = () => {
 
     const subs = foundClass.subjects || [];
     if (subs.length > 0) {
-      const stillValid = subs.some(s => String(s.subject_id) === String(selectedSubjectId));
-      if (!stillValid) {
-        setSelectedSubjectId(String(subs[0].subject_id));
+      const preferredSubjectId = initialSubjectIdRef.current || selectedSubjectId;
+      if (initialSubjectIdRef.current) {
+        initialSubjectIdRef.current = '';
       }
+      const matchedSub = subs.find(s => String(s.subject_id) === String(preferredSubjectId));
+      setSelectedSubjectId(matchedSub ? String(matchedSub.subject_id) : String(subs[0].subject_id));
     } else {
       setSelectedSubjectId('');
     }

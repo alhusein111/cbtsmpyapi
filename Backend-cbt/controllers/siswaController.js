@@ -1,6 +1,36 @@
 const db = require('../config/db');
 const xlsx = require('xlsx');
 
+// Helper internal: Sinkronkan class_id pada nilai & kewalian di Tahun Ajaran Aktif saat siswa pindah kelas
+const syncStudentActiveYearClass = async (conn, studentIds, newClassId) => {
+    if (!Array.isArray(studentIds) || studentIds.length === 0 || !newClassId) return;
+
+    const [activeYears] = await conn.query(
+        'SELECT id FROM academic_years WHERE is_active = 1 LIMIT 1'
+    );
+    if (activeYears.length === 0) return;
+
+    const activeYearId = activeYears[0].id;
+    const cleanIds = studentIds.map(id => Number(id)).filter(Boolean);
+    if (cleanIds.length === 0) return;
+
+    const placeholders = cleanIds.map(() => '?').join(',');
+
+    await conn.query(
+        `UPDATE student_grades 
+         SET class_id = ? 
+         WHERE academic_year_id = ? AND siswa_id IN (${placeholders})`,
+        [newClassId, activeYearId, ...cleanIds]
+    );
+
+    await conn.query(
+        `UPDATE homeroom_records 
+         SET class_id = ? 
+         WHERE academic_year_id = ? AND siswa_id IN (${placeholders})`,
+        [newClassId, activeYearId, ...cleanIds]
+    );
+};
+
 // [READ] Ambil seluruh data siswa (Aktif, Lulus, Keluar) agar filter status di frontend berfungsi
 const getSiswa = async (req, res) => {
     try {
@@ -58,8 +88,9 @@ const createSiswa = async (req, res) => {
     }
 };
 
-// [UPDATE] Edit data siswa (termasuk Status Akademik: Aktif / Lulus / Keluar)
+// [UPDATE] Edit data siswa (termasuk Status Akademik & sinkronisasi kelas nilai/kewalian)
 const updateSiswa = async (req, res) => {
+    let connection;
     try {
         const { id } = req.params;
         const { nis, nisn, no_peserta, nama, class_id, is_locked, status, status_akademik } = req.body;
@@ -67,13 +98,15 @@ const updateSiswa = async (req, res) => {
         const rawStatus = status || status_akademik || 'Aktif';
         const validStatus = ['Aktif', 'Lulus', 'Keluar'].includes(rawStatus) ? rawStatus : 'Aktif';
 
-        // Jika status Lulus/Keluar otomatis kunci akun (1); jika diaktifkan kembali dan sebelumnya terkunci karena Keluar/Lulus, buka kunci (0)
         let lockedStatus = is_locked !== undefined ? parseInt(is_locked) : 0;
         if (validStatus !== 'Aktif') {
             lockedStatus = 1;
         }
 
-        await db.query(
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+
+        await connection.query(
             'UPDATE users_siswa SET nis=?, nisn=?, no_peserta=?, nama=?, class_id=?, is_locked=?, status=? WHERE id=?',
             [
                 String(nis).trim(),
@@ -86,12 +119,25 @@ const updateSiswa = async (req, res) => {
                 id
             ]
         );
+
+        if (validStatus === 'Aktif' && class_id) {
+            await syncStudentActiveYearClass(connection, [id], class_id);
+        }
+
+        await connection.commit();
         res.json({ success: true, message: `Data siswa berhasil diperbarui (Status: ${validStatus})!` });
     } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
         if (error.code === 'ER_DUP_ENTRY') {
             return res.status(400).json({ success: false, message: 'Gagal! NIS atau No. Peserta bentrok dengan siswa lain.' });
         }
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 };
 
@@ -100,14 +146,14 @@ const deleteSiswa = async (req, res) => {
     try {
         const { id } = req.params;
         await db.query(`UPDATE users_siswa SET status = 'Keluar', is_locked = 1, is_login = 0 WHERE id = ?`, [id]);
-        
+
         res.json({ success: true, message: 'Siswa dinonaktifkan (Status: Keluar). Data nilai tetap aman!' });
     } catch (error) {
         res.status(500).json({ success: false, message: error.message });
     }
 };
 
-// [IMPORT] Import / Update Massal via Excel (Tahan Rotasi No. Peserta & Urutan Acak)
+// [IMPORT] Import / Update Massal via Excel (Tahan Rotasi No. Peserta & Sinkronisasi Kelas)
 const importSiswaExcel = async (req, res) => {
     let connection;
     try {
@@ -142,7 +188,6 @@ const importSiswaExcel = async (req, res) => {
             const namaVal = String(row['Nama Siswa'] ?? row['Nama Lengkap'] ?? row.nama ?? '').trim();
             const namaKelasExcel = String(row['Kelas'] ?? row.kelas ?? '').trim();
 
-            // Lewati baris yang benar-benar kosong
             if (!nisVal && !namaVal && !noPesertaVal) continue;
 
             if (!nisVal) {
@@ -187,15 +232,12 @@ const importSiswaExcel = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Tidak ada baris data siswa yang valid untuk diproses!' });
         }
 
-        // Gunakan Transaksi Database agar rotasi No Peserta antar-siswa tidak bentrok UNIQUE KEY
         connection = await db.getConnection();
         await connection.beginTransaction();
 
         const allNis = parsedRows.map(r => r.nis);
         const allNoPeserta = parsedRows.map(r => r.no_peserta);
 
-        // 1. Netralkan sementara no_peserta pada siswa yang NIS-nya ada di Excel
-        //    serta pada siswa non-aktif (Keluar/Lulus) yang no_peserta lamanya dipakai ulang
         const nisPlaceholders = allNis.map(() => '?').join(',');
         const npPlaceholders = allNoPeserta.map(() => '?').join(',');
 
@@ -207,7 +249,6 @@ const importSiswaExcel = async (req, res) => {
             [...allNis, ...allNoPeserta]
         );
 
-        // 2. Insert baru atau Update berdasarkan NIS (mengupdate no_peserta, nama, nisn, kelas, dan mengaktifkan status)
         const values = parsedRows.map(r => [
             r.nis,
             r.nisn,
@@ -231,6 +272,21 @@ const importSiswaExcel = async (req, res) => {
                 status = 'Aktif'
         `;
         await connection.query(upsertQuery, [values]);
+
+        // Sinkronkan class_id di student_grades & homeroom_records jika ada perpindahan kelas via Excel
+        const [syncedStudents] = await connection.query(
+            `SELECT id, class_id FROM users_siswa WHERE nis IN (${nisPlaceholders}) AND status = 'Aktif'`,
+            allNis
+        );
+        const idsByClass = {};
+        syncedStudents.forEach(st => {
+            const cid = String(st.class_id);
+            if (!idsByClass[cid]) idsByClass[cid] = [];
+            idsByClass[cid].push(st.id);
+        });
+        for (const [cid, ids] of Object.entries(idsByClass)) {
+            await syncStudentActiveYearClass(connection, ids, Number(cid));
+        }
 
         await connection.commit();
 
@@ -259,6 +315,7 @@ const importSiswaExcel = async (req, res) => {
 
 // [UPGRADE] Pindah/Naik Kelas Massal
 const upgradeClass = async (req, res) => {
+    let connection;
     try {
         const { studentIds, newClassId } = req.body;
 
@@ -269,19 +326,33 @@ const upgradeClass = async (req, res) => {
             return res.status(400).json({ success: false, message: 'Pilih kelas tujuan terlebih dahulu!' });
         }
 
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+
         const placeholders = studentIds.map(() => '?').join(',');
         const query = `UPDATE users_siswa SET class_id = ? WHERE id IN (${placeholders})`;
         const values = [newClassId, ...studentIds];
 
-        const [result] = await db.query(query, values);
+        const [result] = await connection.query(query, values);
+
+        await syncStudentActiveYearClass(connection, studentIds, newClassId);
+
+        await connection.commit();
 
         res.json({
             success: true,
             message: `${result.affectedRows} siswa berhasil dipindahkan ke kelas baru!`
         });
     } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
         console.error('Error saat update kelas siswa:', error);
         res.status(500).json({ success: false, message: error.message });
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 };
 

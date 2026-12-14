@@ -6,12 +6,13 @@ import { useSettings } from '../../context/SettingsContext';
 import {
   ArrowLeft, Printer, CheckCircle, XCircle,
   User, BookOpen, Calendar, Clock, Award,
-  FileText, X, Filter, HelpCircle, ClipboardCheck
+  FileText, X, Filter, HelpCircle, ClipboardCheck,
+  Save, Edit3, Sparkles
 } from 'lucide-react';
 import {
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip
 } from 'recharts';
-import { notifyError } from '../../utils/alertHelper';
+import { notifySuccess, notifyWarning, notifyError } from '../../utils/alertHelper';
 
 // Normalisasi kategori ujian agar konsisten dengan DaftarHasilUjian & HasilKelas
 const normalizeBaseExamType = (raw) => {
@@ -22,6 +23,29 @@ const normalizeBaseExamType = (raw) => {
   if (val.includes('PSAJ') || val.includes('US')) return 'PSAJ';
   if (val.includes('PSAS') || val.includes('PAS')) return 'PSAS';
   return raw;
+};
+
+const isEssayType = (tipe) => {
+  const t = String(tipe || '').trim().toUpperCase();
+  return t === 'ESSAY' || t === 'URAIAN';
+};
+
+// Menentukan status penilaian per butir soal: 'PENDING' | 'CORRECT' | 'PARTIAL' | 'WRONG'
+const getItemGradingState = (item) => {
+  if (isEssayType(item.tipe_soal)) {
+    if (item.is_correct === null || item.is_correct === undefined) {
+      return 'PENDING';
+    }
+    const flag = Number(item.is_correct);
+    if (flag === 1) return 'CORRECT';
+    if (flag === 2) return 'PARTIAL';
+    return 'WRONG';
+  }
+
+  const flag = Number(item.is_correct);
+  if (flag === 1) return 'CORRECT';
+  if (flag === 2) return 'PARTIAL';
+  return 'WRONG';
 };
 
 const DetailSiswa = () => {
@@ -36,8 +60,13 @@ const DetailSiswa = () => {
     tipe_ujian: 'Memuat...'
   });
   const [loading, setLoading] = useState(true);
+  const [savingEssay, setSavingEssay] = useState(false);
   const [filterJawaban, setFilterJawaban] = useState('ALL');
   const [showPrintPreview, setShowPrintPreview] = useState(false);
+
+  // Draft skor esai lokal: { [answer_id]: string | number }
+  const [draftEssayScores, setDraftEssayScores] = useState({});
+  const [dirtyEssayIds, setDirtyEssayIds] = useState({});
 
   // Helper Format Angka 2 Desimal
   const formatAngka = (val) => {
@@ -80,61 +109,64 @@ const DetailSiswa = () => {
     return `${baseUrl}/uploads/logos/${cleanPath}`;
   };
 
-  useEffect(() => {
-    let isMounted = true;
-
-    const fetchDetailSiswa = async () => {
-      try {
-        setLoading(true);
-        const [detailRes, schoolRes, activeRes] = await Promise.all([
-          api.get(`/api/admin/hasil/siswa/${student_exam_id}`),
-          api.get('/api/settings').catch(() => ({ data: {} })),
-          api.get('/api/settings/aktif').catch(() => ({ data: {} }))
-        ]);
-
-        if (!isMounted) return;
-
-        const detailData = detailRes.data?.success ? detailRes.data.data : null;
-        if (detailData) {
-          setData(detailData);
-        }
-
-        const sData = schoolRes.data?.data || schoolRes.data || {};
-        setSchoolSettings(sData);
-
-        const aData = activeRes.data?.data || {};
-        const formattedTA =
-          aData.tahun_pelajaran && aData.semester
-            ? `${aData.tahun_pelajaran} (Semester ${aData.semester})`
-            : aData.tahun_ajaran ||
-              detailData?.tahun_ajaran ||
-              localStorage.getItem('activeYearText') ||
-              '-';
-
-        const rawTipe =
-          aData.tipe_ujian ||
-          aData.kode_ujian ||
-          detailData?.tipe_ujian ||
-          '';
-
-        setActiveSettings({
-          tahun_ajaran: formattedTA,
-          tipe_ujian: normalizeBaseExamType(rawTipe)
-        });
-      } catch (error) {
-        console.error('Error fetch detail siswa:', error);
-        if (isMounted) {
-          notifyError(error.response?.data?.message || 'Gagal mengambil detail hasil siswa.');
-        }
-      } finally {
-        if (isMounted) setLoading(false);
+  const syncDraftFromDetail = (detailData) => {
+    const initialScores = {};
+    (detailData?.jawaban || []).forEach((item) => {
+      if (isEssayType(item.tipe_soal) && item.id) {
+        initialScores[item.id] = item.score ?? 0;
       }
-    };
+    });
+    setDraftEssayScores(initialScores);
+    setDirtyEssayIds({});
+  };
 
-    fetchDetailSiswa();
-    return () => {
-      isMounted = false;
-    };
+  const fetchDetailSiswa = async (silent = false) => {
+    try {
+      if (!silent) setLoading(true);
+      const [detailRes, schoolRes, activeRes] = await Promise.all([
+        api.get(`/api/admin/hasil/siswa/${student_exam_id}`),
+        api.get('/api/settings').catch(() => ({ data: {} })),
+        api.get('/api/settings/aktif').catch(() => ({ data: {} }))
+      ]);
+
+      const detailData = detailRes.data?.success ? detailRes.data.data : null;
+      if (detailData) {
+        setData(detailData);
+        syncDraftFromDetail(detailData);
+      }
+
+      const sData = schoolRes.data?.data || schoolRes.data || {};
+      setSchoolSettings(sData);
+
+      const aData = activeRes.data?.data || {};
+      const formattedTA =
+        aData.tahun_pelajaran && aData.semester
+          ? `${aData.tahun_pelajaran} (Semester ${aData.semester})`
+          : aData.tahun_ajaran ||
+            detailData?.tahun_ajaran ||
+            localStorage.getItem('activeYearText') ||
+            '-';
+
+      const rawTipe =
+        aData.tipe_ujian ||
+        aData.kode_ujian ||
+        detailData?.tipe_ujian ||
+        '';
+
+      setActiveSettings({
+        tahun_ajaran: formattedTA,
+        tipe_ujian: normalizeBaseExamType(rawTipe)
+      });
+    } catch (error) {
+      console.error('Error fetch detail siswa:', error);
+      notifyError(error.response?.data?.message || 'Gagal mengambil detail hasil siswa.');
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchDetailSiswa(false);
   }, [student_exam_id]);
 
   // Navigasi kembali yang sesuai rute di App.jsx (/hasil/kelas/:exam_id)
@@ -148,17 +180,128 @@ const DetailSiswa = () => {
     }
   };
 
+  // Hitung ringkasan butir soal termasuk status soal esai
+  const itemSummary = useMemo(() => {
+    const list = data?.jawaban || [];
+    let benar = 0;
+    let parsial = 0;
+    let salah = 0;
+    let pendingEssay = 0;
+    let totalEssay = 0;
+
+    list.forEach((item) => {
+      if (isEssayType(item.tipe_soal)) totalEssay += 1;
+      const state = getItemGradingState(item);
+      if (state === 'PENDING') {
+        pendingEssay += 1;
+      } else if (state === 'CORRECT') {
+        benar += 1;
+      } else if (state === 'PARTIAL') {
+        parsial += 1;
+      } else {
+        salah += 1;
+      }
+    });
+
+    return {
+      total: data?.total_soal ?? list.length,
+      benar,
+      parsial,
+      salah,
+      pendingEssay,
+      totalEssay
+    };
+  }, [data]);
+
   // Filter Daftar Jawaban Berdasarkan Status
   const filteredJawaban = useMemo(() => {
     if (!data?.jawaban) return [];
     if (filterJawaban === 'BENAR') {
-      return data.jawaban.filter((item) => Number(item.is_correct) === 1);
+      return data.jawaban.filter((item) => getItemGradingState(item) === 'CORRECT');
     }
     if (filterJawaban === 'SALAH') {
-      return data.jawaban.filter((item) => Number(item.is_correct) !== 1);
+      return data.jawaban.filter((item) => getItemGradingState(item) === 'WRONG');
+    }
+    if (filterJawaban === 'ESSAY') {
+      return data.jawaban.filter((item) => isEssayType(item.tipe_soal));
+    }
+    if (filterJawaban === 'PENDING') {
+      return data.jawaban.filter((item) => getItemGradingState(item) === 'PENDING');
     }
     return data.jawaban;
   }, [data, filterJawaban]);
+
+  // Ubah nilai draft skor esai per butir
+  const handleEssayScoreChange = (answerId, rawValue, maxBobot) => {
+    if (!answerId) return;
+    if (rawValue === '') {
+      setDraftEssayScores((prev) => ({ ...prev, [answerId]: '' }));
+      setDirtyEssayIds((prev) => ({ ...prev, [answerId]: true }));
+      return;
+    }
+
+    const num = Number(rawValue);
+    if (Number.isNaN(num)) return;
+    const clamped = Math.min(Number(maxBobot || 1), Math.max(0, num));
+
+    setDraftEssayScores((prev) => ({ ...prev, [answerId]: clamped }));
+    setDirtyEssayIds((prev) => ({ ...prev, [answerId]: true }));
+  };
+
+  const handleQuickEssayScore = (answerId, ratio, maxBobot) => {
+    if (!answerId) return;
+    const val = Number((Number(maxBobot || 1) * ratio).toFixed(2));
+    setDraftEssayScores((prev) => ({ ...prev, [answerId]: val }));
+    setDirtyEssayIds((prev) => ({ ...prev, [answerId]: true }));
+  };
+
+  // Simpan skor esai ke backend (1 butir atau seluruh butir esai siswa ini)
+  const handleSaveEssayScores = async (singleAnswerId = null) => {
+    if (!data?.exam_id) {
+      return notifyError('ID ujian tidak ditemukan untuk menyimpan skor esai.');
+    }
+
+    const essayItems = (data?.jawaban || []).filter((item) => isEssayType(item.tipe_soal) && item.id);
+    const targetItems = singleAnswerId
+      ? essayItems.filter((item) => Number(item.id) === Number(singleAnswerId))
+      : essayItems;
+
+    if (targetItems.length === 0) {
+      return notifyWarning('Tidak ada butir soal esai yang dapat disimpan.');
+    }
+
+    const payloadItems = targetItems.map((item) => {
+      const raw = draftEssayScores[item.id];
+      const parsed = raw === '' || raw === undefined ? Number(item.score || 0) : Number(raw);
+      return {
+        answer_id: item.id,
+        score: Number.isNaN(parsed) ? 0 : parsed
+      };
+    });
+
+    try {
+      setSavingEssay(true);
+      const res = await api.post(`/api/admin/hasil/koreksi-essay/${data.exam_id}/simpan`, {
+        items: payloadItems
+      });
+
+      if (res.data?.success) {
+        notifySuccess(
+          singleAnswerId
+            ? 'Skor butir esai berhasil disimpan!'
+            : 'Seluruh nilai esai siswa berhasil disimpan!'
+        );
+        await fetchDetailSiswa(true);
+      }
+    } catch (error) {
+      console.error('Error simpan skor esai di DetailSiswa:', error);
+      notifyError(error.response?.data?.message || 'Gagal menyimpan nilai esai.');
+    } finally {
+      setSavingEssay(false);
+    }
+  };
+
+  const dirtyCount = useMemo(() => Object.keys(dirtyEssayIds).length, [dirtyEssayIds]);
 
   const formatTanggalWaktu = (dateString) => {
     if (!dateString) return '-';
@@ -206,15 +349,16 @@ const DetailSiswa = () => {
   const nilaiAkhir = Number(data.nilai_akhir || 0);
   const kkm = Number(data.kkm || 75);
   const isLulus = nilaiAkhir >= kkm;
+  const hasPendingEssay = itemSummary.pendingEssay > 0;
 
   const jawabanList = data.jawaban || [];
-  const totalSoal = data.total_soal ?? jawabanList.length;
-  const totalBenar = data.total_benar ?? jawabanList.filter((j) => Number(j.is_correct) === 1).length;
-  const totalSalah = data.total_salah ?? Math.max(0, totalSoal - totalBenar);
-
   const clampedScore = Math.min(100, Math.max(0, nilaiAkhir));
   const chartData = [
-    { name: 'Skor Diperoleh', value: clampedScore, color: isLulus ? '#10b981' : '#f43f5e' },
+    {
+      name: 'Skor Diperoleh',
+      value: clampedScore,
+      color: hasPendingEssay ? '#f59e0b' : isLulus ? '#10b981' : '#f43f5e'
+    },
     { name: 'Sisa Skor', value: Number((100 - clampedScore).toFixed(2)), color: '#e2e8f0' }
   ];
 
@@ -251,6 +395,11 @@ const DetailSiswa = () => {
               <span className="px-2.5 py-0.5 bg-slate-200/80 text-slate-700 font-bold text-xs rounded-md">
                 KKM: {kkm}
               </span>
+              {itemSummary.totalEssay > 0 && (
+                <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 font-bold text-xs rounded-md">
+                  {itemSummary.totalEssay} Butir Esai
+                </span>
+              )}
               <span className="text-xs text-slate-500 font-medium">
                 • Pengampu: <strong className="text-slate-700">{data.guru || 'Admin'}</strong>
               </span>
@@ -297,9 +446,28 @@ const DetailSiswa = () => {
       </div>
 
       {/* ====================================================================
-          BARIS AKSI: CETAK LEMBAR HASIL (PDF)
+          BARIS AKSI: LEMBAR KOREKSI ESAI & CETAK PDF
       ==================================================================== */}
       <div className="flex flex-wrap items-center justify-end gap-2.5 mb-5">
+        {itemSummary.totalEssay > 0 && data?.exam_id && (
+          <button
+            type="button"
+            onClick={() =>
+              navigate(`/hasil/koreksi-essay/${data.exam_id}`, {
+                state: { student_exam_id: Number(student_exam_id) }
+              })
+            }
+            className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-xl font-bold text-xs transition shadow-sm whitespace-nowrap"
+          >
+            <Edit3 size={15} className="shrink-0" />
+            <span>
+              {hasPendingEssay
+                ? `Buka Koreksi Esai (${itemSummary.pendingEssay} Belum Dinilai)`
+                : 'Buka Lembar Koreksi Esai'}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => setShowPrintPreview(true)}
@@ -330,13 +498,19 @@ const DetailSiswa = () => {
                 </div>
               </div>
 
-              <span
-                className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold uppercase tracking-wider ${
-                  isLulus ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
-                }`}
-              >
-                {isLulus ? `LULUS (KKM ${kkm})` : `REMEDIAL (KKM ${kkm})`}
-              </span>
+              {hasPendingEssay ? (
+                <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200">
+                  <Clock size={14} /> Menunggu Koreksi ({itemSummary.pendingEssay} Esai)
+                </span>
+              ) : (
+                <span
+                  className={`px-3.5 py-1.5 rounded-full text-xs font-extrabold uppercase tracking-wider ${
+                    isLulus ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+                  }`}
+                >
+                  {isLulus ? `LULUS (KKM ${kkm})` : `REMEDIAL (KKM ${kkm})`}
+                </span>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 mt-4 text-xs">
@@ -377,19 +551,54 @@ const DetailSiswa = () => {
           </div>
 
           {/* Ringkasan Hitungan Soal */}
-          <div className="grid grid-cols-3 gap-2.5 mt-5 pt-4 border-t border-slate-100 text-center">
+          <div
+            className={`grid ${
+              itemSummary.totalEssay > 0 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+            } gap-2.5 mt-5 pt-4 border-t border-slate-100 text-center`}
+          >
             <div className="bg-slate-50 p-2.5 rounded-lg border border-slate-100">
               <span className="block text-[11px] text-slate-500 font-semibold">Total Butir Soal</span>
-              <span className="text-base font-extrabold text-slate-800">{totalSoal}</span>
+              <span className="text-base font-extrabold text-slate-800">{itemSummary.total}</span>
             </div>
             <div className="bg-emerald-50/80 p-2.5 rounded-lg border border-emerald-100">
               <span className="block text-[11px] text-emerald-700 font-semibold">Jawaban Benar</span>
-              <span className="text-base font-extrabold text-emerald-700">{totalBenar}</span>
+              <span className="text-base font-extrabold text-emerald-700">
+                {itemSummary.benar}
+                {itemSummary.parsial > 0 && (
+                  <span className="text-xs font-bold text-indigo-700 ml-1">
+                    (+{itemSummary.parsial} Parsial)
+                  </span>
+                )}
+              </span>
             </div>
             <div className="bg-rose-50/80 p-2.5 rounded-lg border border-rose-100">
               <span className="block text-[11px] text-rose-700 font-semibold">Salah / Kosong</span>
-              <span className="text-base font-extrabold text-rose-700">{totalSalah}</span>
+              <span className="text-base font-extrabold text-rose-700">{itemSummary.salah}</span>
             </div>
+            {itemSummary.totalEssay > 0 && (
+              <div
+                className={`p-2.5 rounded-lg border ${
+                  hasPendingEssay
+                    ? 'bg-amber-50/90 border-amber-200'
+                    : 'bg-indigo-50/80 border-indigo-100'
+                }`}
+              >
+                <span
+                  className={`block text-[11px] font-semibold ${
+                    hasPendingEssay ? 'text-amber-800' : 'text-indigo-700'
+                  }`}
+                >
+                  Koreksi Esai
+                </span>
+                <span
+                  className={`text-base font-extrabold ${
+                    hasPendingEssay ? 'text-amber-700' : 'text-indigo-800'
+                  }`}
+                >
+                  {itemSummary.totalEssay - itemSummary.pendingEssay} / {itemSummary.totalEssay}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -397,7 +606,7 @@ const DetailSiswa = () => {
         <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex flex-col items-center justify-center relative">
           <div className="flex items-center gap-1.5 text-xs font-bold text-slate-400 uppercase tracking-wider mb-1">
             <Award size={15} className="text-amber-500" />
-            <span>Nilai Akhir Diperoleh</span>
+            <span>{hasPendingEssay ? 'Nilai Sementara' : 'Nilai Akhir Diperoleh'}</span>
           </div>
 
           <div className="w-40 h-40 relative flex items-center justify-center">
@@ -422,7 +631,11 @@ const DetailSiswa = () => {
             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
               <span
                 className={`text-3xl font-extrabold ${
-                  isLulus ? 'text-emerald-600' : 'text-rose-600'
+                  hasPendingEssay
+                    ? 'text-amber-600'
+                    : isLulus
+                      ? 'text-emerald-600'
+                      : 'text-rose-600'
                 }`}
               >
                 {formatAngka(nilaiAkhir)}
@@ -434,21 +647,26 @@ const DetailSiswa = () => {
           <p className="text-xs text-slate-500 text-center mt-2">
             Batas Ketuntasan Minimal (KKM): <strong className="text-slate-800">{kkm}</strong>
           </p>
+          {hasPendingEssay && (
+            <p className="text-[11px] text-amber-700 font-semibold text-center mt-1">
+              *Nilai akhir otomatis diperbarui setelah seluruh soal esai dinilai.
+            </p>
+          )}
         </div>
       </div>
 
       {/* TABEL RINCIAN JAWABAN PER SOAL */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+        <div className="p-4 border-b border-slate-200 bg-slate-50 flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3">
           <div>
             <h3 className="font-bold text-slate-800 text-sm">Rincian Jawaban Per Nomor Soal</h3>
             <p className="text-[11px] text-slate-500">
-              Perbandingan jawaban yang dipilih peserta terhadap kunci jawaban paket soal.
+              Perbandingan jawaban peserta terhadap kunci jawaban, serta input skor langsung untuk soal esai.
             </p>
           </div>
 
           {/* Filter Status Jawaban */}
-          <div className="flex items-center gap-1.5 bg-white p-1 rounded-lg border border-slate-200">
+          <div className="flex flex-wrap items-center gap-1.5 bg-white p-1 rounded-lg border border-slate-200">
             <Filter size={13} className="text-slate-400 ml-2 mr-1" />
             <button
               type="button"
@@ -459,7 +677,7 @@ const DetailSiswa = () => {
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Semua ({totalSoal})
+              Semua ({itemSummary.total})
             </button>
             <button
               type="button"
@@ -470,7 +688,7 @@ const DetailSiswa = () => {
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Benar ({totalBenar})
+              Benar ({itemSummary.benar})
             </button>
             <button
               type="button"
@@ -481,8 +699,34 @@ const DetailSiswa = () => {
                   : 'text-slate-600 hover:bg-slate-100'
               }`}
             >
-              Salah ({totalSalah})
+              Salah ({itemSummary.salah})
             </button>
+            {itemSummary.totalEssay > 0 && (
+              <button
+                type="button"
+                onClick={() => setFilterJawaban('ESSAY')}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                  filterJawaban === 'ESSAY'
+                    ? 'bg-indigo-700 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                Soal Esai ({itemSummary.totalEssay})
+              </button>
+            )}
+            {itemSummary.pendingEssay > 0 && (
+              <button
+                type="button"
+                onClick={() => setFilterJawaban('PENDING')}
+                className={`px-2.5 py-1 rounded-md text-xs font-bold transition ${
+                  filterJawaban === 'PENDING'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-amber-700 hover:bg-amber-50'
+                }`}
+              >
+                Perlu Koreksi ({itemSummary.pendingEssay})
+              </button>
+            )}
           </div>
         </div>
 
@@ -493,9 +737,9 @@ const DetailSiswa = () => {
                 <th className="py-3.5 px-4 text-center w-14">No</th>
                 <th className="py-3.5 px-4 text-center w-20">Tipe</th>
                 <th className="py-3.5 px-4">Ringkasan Butir Pertanyaan</th>
-                <th className="py-3.5 px-4 w-56">Jawaban Siswa</th>
-                <th className="py-3.5 px-4 w-56">Kunci Jawaban</th>
-                <th className="py-3.5 px-4 text-center w-28">Status</th>
+                <th className="py-3.5 px-4 w-64">Jawaban Siswa</th>
+                <th className="py-3.5 px-4 w-60">Kunci / Rubrik Penilaian</th>
+                <th className="py-3.5 px-4 text-center w-44">Status &amp; Skor</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -508,57 +752,160 @@ const DetailSiswa = () => {
                 </tr>
               ) : (
                 filteredJawaban.map((item) => {
-                  const isCorrect = Number(item.is_correct) === 1;
-                  const isUnanswered = item.student_answer === 'Tidak Dijawab';
+                  const isEssay = isEssayType(item.tipe_soal);
+                  const gradingState = getItemGradingState(item);
+                  const isUnanswered =
+                    !item.student_answer || item.student_answer === 'Tidak Dijawab';
+                  const maxBobot = Number(item.bobot || 1);
+                  const currentDraftScore =
+                    item.id && draftEssayScores[item.id] !== undefined
+                      ? draftEssayScores[item.id]
+                      : item.score ?? 0;
+
+                  const rowHoverClass =
+                    gradingState === 'PENDING'
+                      ? 'bg-amber-50/30 hover:bg-amber-50/60'
+                      : gradingState === 'CORRECT'
+                        ? 'hover:bg-emerald-50/30'
+                        : gradingState === 'PARTIAL'
+                          ? 'hover:bg-indigo-50/30'
+                          : 'hover:bg-rose-50/30';
 
                   return (
-                    <tr
-                      key={item.id}
-                      className={`transition ${
-                        isCorrect ? 'hover:bg-emerald-50/30' : 'hover:bg-rose-50/30'
-                      }`}
-                    >
+                    <tr key={item.id} className={`transition align-top ${rowHoverClass}`}>
                       <td className="py-3.5 px-4 text-center font-bold text-slate-700">
                         {item.nomor}
                       </td>
                       <td className="py-3.5 px-4 text-center">
-                        <span className="px-2 py-0.5 bg-slate-100 text-slate-600 font-bold text-[10px] rounded">
+                        <span
+                          className={`px-2 py-0.5 font-bold text-[10px] rounded ${
+                            isEssay
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
                           {item.tipe_soal || 'PG'}
                         </span>
                       </td>
                       <td className="py-3.5 px-4 text-slate-700 max-w-md">
-                        <p className="line-clamp-2 leading-relaxed">
+                        <p className={`${isEssay ? 'whitespace-pre-wrap' : 'line-clamp-2'} leading-relaxed`}>
                           {stripHtml(item.pertanyaan)}
                         </p>
                       </td>
                       <td className="py-3.5 px-4">
-                        <span
-                          className={`inline-block px-2.5 py-1 rounded-md font-semibold leading-snug ${
-                            isUnanswered
-                              ? 'bg-slate-100 text-slate-400 italic'
-                              : isCorrect
-                                ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                : 'bg-rose-50 text-rose-800 border border-rose-200'
-                          }`}
-                        >
-                          {stripHtml(item.student_answer)}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4">
-                        <span className="inline-block px-2.5 py-1 rounded-md bg-slate-50 text-slate-700 border border-slate-200 font-medium leading-snug">
-                          {stripHtml(item.kunci_jawaban)}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                        {isCorrect ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[11px]">
-                            <CheckCircle size={13} /> Benar
-                          </span>
+                        {isEssay ? (
+                          <div
+                            className={`p-2.5 rounded-lg border leading-relaxed whitespace-pre-wrap ${
+                              isUnanswered
+                                ? 'bg-slate-100 text-slate-400 italic border-slate-200'
+                                : 'bg-white text-slate-800 border-amber-200 shadow-2xs'
+                            }`}
+                          >
+                            {isUnanswered ? 'Tidak Dijawab' : stripHtml(item.student_answer)}
+                          </div>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-bold text-[11px]">
-                            <XCircle size={13} /> Salah
+                          <span
+                            className={`inline-block px-2.5 py-1 rounded-md font-semibold leading-snug ${
+                              isUnanswered
+                                ? 'bg-slate-100 text-slate-400 italic'
+                                : gradingState === 'CORRECT'
+                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                                  : gradingState === 'PARTIAL'
+                                    ? 'bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                    : 'bg-rose-50 text-rose-800 border border-rose-200'
+                            }`}
+                          >
+                            {stripHtml(item.student_answer)}
                           </span>
                         )}
+                      </td>
+                      <td className="py-3.5 px-4">
+                        <div className="space-y-1.5">
+                          <span
+                            className={`inline-block px-2.5 py-1 rounded-md bg-slate-50 text-slate-700 border border-slate-200 font-medium leading-snug ${
+                              isEssay ? 'whitespace-pre-wrap block' : ''
+                            }`}
+                          >
+                            {stripHtml(item.kunci_jawaban)}
+                          </span>
+                          {isEssay && item.kata_kunci && (
+                            <p className="text-[11px] text-emerald-700 font-semibold flex items-center gap-1">
+                              <Sparkles size={11} className="shrink-0" />
+                              <span>Kata kunci: {item.kata_kunci}</span>
+                            </p>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3.5 px-4 text-center">
+                        <div className="flex flex-col items-center gap-2">
+                          {/* Badge Status */}
+                          {gradingState === 'PENDING' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 font-bold text-[11px] whitespace-nowrap">
+                              <Clock size={12} /> Menunggu Koreksi
+                            </span>
+                          ) : gradingState === 'CORRECT' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-700 font-bold text-[11px] whitespace-nowrap">
+                              <CheckCircle size={13} /> Benar
+                            </span>
+                          ) : gradingState === 'PARTIAL' ? (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-100 text-indigo-700 font-bold text-[11px] whitespace-nowrap">
+                              <CheckCircle size={13} /> Sebagian ({formatAngka(item.score)}/{formatAngka(maxBobot)})
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-100 text-rose-700 font-bold text-[11px] whitespace-nowrap">
+                              <XCircle size={13} /> Salah
+                            </span>
+                          )}
+
+                          {/* Kontrol Koreksi Inline Khusus Soal Esai */}
+                          {isEssay && item.id && (
+                            <div className="w-full bg-slate-50 p-2 rounded-lg border border-slate-200 space-y-1.5">
+                              <div className="flex items-center justify-center gap-1">
+                                {[
+                                  { label: '0', ratio: 0 },
+                                  { label: '50%', ratio: 0.5 },
+                                  { label: '100%', ratio: 1 }
+                                ].map((btn) => (
+                                  <button
+                                    key={btn.label}
+                                    type="button"
+                                    onClick={() => handleQuickEssayScore(item.id, btn.ratio, maxBobot)}
+                                    className="px-1.5 py-0.5 bg-white hover:bg-indigo-100 text-slate-700 hover:text-indigo-900 border border-slate-200 rounded text-[10px] font-bold transition"
+                                  >
+                                    {btn.label}
+                                  </button>
+                                ))}
+                              </div>
+
+                              <div className="flex items-center justify-center gap-1">
+                                <input
+                                  type="number"
+                                  min="0"
+                                  max={maxBobot}
+                                  step="0.5"
+                                  value={currentDraftScore}
+                                  onChange={(e) =>
+                                    handleEssayScoreChange(item.id, e.target.value, maxBobot)
+                                  }
+                                  className="w-16 px-1.5 py-1 text-center font-extrabold text-xs text-indigo-950 bg-white border border-indigo-300 rounded focus:border-indigo-700 outline-none"
+                                  title={`Input poin (maksimal ${formatAngka(maxBobot)})`}
+                                />
+                                <span className="text-[11px] font-bold text-slate-500">
+                                  /{formatAngka(maxBobot)}
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={savingEssay}
+                                  onClick={() => handleSaveEssayScores(item.id)}
+                                  className="p-1.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded transition"
+                                  title="Simpan skor butir esai ini"
+                                >
+                                  <Save size={12} />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -567,6 +914,24 @@ const DetailSiswa = () => {
             </tbody>
           </table>
         </div>
+
+        {/* Footer Simpan Massal Jika Ada Perubahan Skor Esai */}
+        {itemSummary.totalEssay > 0 && dirtyCount > 0 && (
+          <div className="p-4 bg-slate-900 text-white flex flex-col sm:flex-row items-center justify-between gap-3">
+            <p className="text-xs text-slate-300">
+              Terdapat <strong className="text-amber-300">{dirtyCount} perubahan skor esai</strong> yang belum disimpan.
+            </p>
+            <button
+              type="button"
+              disabled={savingEssay}
+              onClick={() => handleSaveEssayScores(null)}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white rounded-lg text-xs font-bold transition shadow-sm"
+            >
+              <Save size={14} />
+              <span>{savingEssay ? 'Menyimpan...' : 'Simpan Semua Perubahan Skor Esai'}</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* ====================================================================
@@ -615,7 +980,7 @@ const DetailSiswa = () => {
               }
             `}</style>
 
-{/* Toolbar Modal (Sticky di atas & tidak ikut menyusut) */}
+            {/* Toolbar Modal (Sticky di atas & tidak ikut menyusut) */}
             <div className="no-print-toolbar sticky top-0 z-10 shrink-0 w-full max-w-4xl bg-slate-800 text-white px-4 py-3 rounded-xl mb-4 flex items-center justify-between shadow-lg">
               <div className="flex items-center gap-2.5">
                 <Printer size={18} className="text-amber-400" />
@@ -702,7 +1067,9 @@ const DetailSiswa = () => {
                     <span className="text-slate-500">Benar / Salah</span>
                     <span className="font-bold text-slate-700">:</span>
                     <span className="font-bold text-slate-900">
-                      {totalBenar} Benar, {totalSalah} Salah (dari {totalSoal})
+                      {itemSummary.benar} Benar
+                      {itemSummary.parsial > 0 ? `, ${itemSummary.parsial} Parsial` : ''},{' '}
+                      {itemSummary.salah} Salah (dari {itemSummary.total})
                     </span>
                   </div>
                 </div>
@@ -722,7 +1089,11 @@ const DetailSiswa = () => {
                     <span className="text-slate-500">Nilai Akhir / Status</span>
                     <span className="font-bold text-slate-700">:</span>
                     <span className="font-extrabold text-slate-900">
-                      {formatAngka(nilaiAkhir)} ({isLulus ? 'LULUS' : 'REMEDIAL'} - KKM {kkm})
+                      {formatAngka(nilaiAkhir)} (
+                      {hasPendingEssay
+                        ? 'MENUNGGU KOREKSI ESAI'
+                        : `${isLulus ? 'LULUS' : 'REMEDIAL'} - KKM ${kkm}`}
+                      )
                     </span>
                   </div>
                 </div>
@@ -733,31 +1104,45 @@ const DetailSiswa = () => {
                 <thead>
                   <tr className="bg-slate-100 text-slate-800 font-bold uppercase">
                     <th className="border border-slate-400 py-1.5 px-1.5 text-center w-[36px]">No</th>
-                    <th className="border border-slate-400 py-1.5 px-2 text-left w-[38%]">Ringkasan Pertanyaan</th>
-                    <th className="border border-slate-400 py-1.5 px-2 text-left w-[24%]">Jawaban Siswa</th>
-                    <th className="border border-slate-400 py-1.5 px-2 text-left w-[24%]">Kunci Jawaban</th>
-                    <th className="border border-slate-400 py-1.5 px-1.5 text-center w-[54px]">Hasil</th>
+                    <th className="border border-slate-400 py-1.5 px-2 text-left w-[36%]">Ringkasan Pertanyaan</th>
+                    <th className="border border-slate-400 py-1.5 px-2 text-left w-[25%]">Jawaban Siswa</th>
+                    <th className="border border-slate-400 py-1.5 px-2 text-left w-[23%]">Kunci Jawaban</th>
+                    <th className="border border-slate-400 py-1.5 px-1.5 text-center w-[66px]">Hasil / Skor</th>
                   </tr>
                 </thead>
                 <tbody>
                   {jawabanList.map((item) => {
-                    const isCorrect = Number(item.is_correct) === 1;
+                    const isEssay = isEssayType(item.tipe_soal);
+                    const gradingState = getItemGradingState(item);
+                    const maxBobot = Number(item.bobot || 1);
+
+                    let hasilLabel = 'Salah';
+                    if (gradingState === 'PENDING') {
+                      hasilLabel = 'Menunggu Koreksi';
+                    } else if (isEssay) {
+                      hasilLabel = `Skor ${formatAngka(item.score)}/${formatAngka(maxBobot)}`;
+                    } else if (gradingState === 'CORRECT') {
+                      hasilLabel = 'Benar';
+                    } else if (gradingState === 'PARTIAL') {
+                      hasilLabel = `Parsial (${formatAngka(item.score)})`;
+                    }
+
                     return (
                       <tr key={item.id}>
                         <td className="border border-slate-400 py-1.5 px-1.5 text-center font-semibold align-top">
                           {item.nomor}
                         </td>
-                        <td className="border border-slate-400 py-1.5 px-2 align-top break-words">
+                        <td className="border border-slate-400 py-1.5 px-2 align-top break-words whitespace-pre-wrap">
                           {stripHtml(item.pertanyaan)}
                         </td>
-                        <td className="border border-slate-400 py-1.5 px-2 font-medium align-top break-words">
+                        <td className="border border-slate-400 py-1.5 px-2 font-medium align-top break-words whitespace-pre-wrap">
                           {stripHtml(item.student_answer)}
                         </td>
-                        <td className="border border-slate-400 py-1.5 px-2 align-top break-words">
+                        <td className="border border-slate-400 py-1.5 px-2 align-top break-words whitespace-pre-wrap">
                           {stripHtml(item.kunci_jawaban)}
                         </td>
                         <td className="border border-slate-400 py-1.5 px-1.5 text-center font-bold align-top">
-                          {isCorrect ? 'Benar' : 'Salah'}
+                          {hasilLabel}
                         </td>
                       </tr>
                     );

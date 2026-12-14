@@ -10,6 +10,19 @@ const stripHtml = (html) => {
         .trim();
 };
 
+// Helper: Cek apakah tipe soal merupakan soal esai/uraian
+const isEssayType = (tipe) => {
+    const val = String(tipe || '').trim().toUpperCase();
+    return val === 'ESSAY' || val === 'ESAI' || val === 'URAIAN';
+};
+
+// Helper: Normalisasi label tipe soal
+const normalizeTipeSoal = (tipe) => {
+    const val = String(tipe || 'PG').trim().toUpperCase();
+    if (isEssayType(val)) return 'ESSAY';
+    return val;
+};
+
 // Helper: Cek izin akses ujian (Admin & Kepala Sekolah bebas; Guru hanya miliknya)
 const verifyExamAccess = async (examId, user) => {
     const [examRows] = await db.query(
@@ -114,8 +127,37 @@ const getKkmMapByYear = async (academicYearId) => {
     return { kkmMap, defaultKkm };
 };
 
+// Helper: Snapshot cepat untuk mendeteksi perubahan skor / koreksi esai agar cache selalu akurat
+const getLiveExamSnapshot = async (examId, classIdNum) => {
+    let query = `
+        SELECT
+            COUNT(DISTINCT se.id) AS total_selesai,
+            COALESCE(SUM(se.nilai_akhir), 0) AS sum_nilai,
+            COUNT(DISTINCT CASE
+                WHEN UPPER(q.tipe_soal) IN ('ESSAY', 'ESAI', 'URAIAN') AND sa.is_correct IS NULL
+                THEN se.id
+            END) AS ungraded_students
+        FROM student_exams se
+        JOIN users_siswa s ON se.siswa_id = s.id
+        LEFT JOIN student_answers sa ON sa.student_exam_id = se.id
+        LEFT JOIN questions q ON sa.question_id = q.id
+        WHERE se.exam_id = ? AND se.status = 'Selesai'
+    `;
+    const params = [examId];
+    if (classIdNum > 0) {
+        query += ` AND s.class_id = ?`;
+        params.push(classIdNum);
+    }
+    const [rows] = await db.query(query, params);
+    return {
+        total_selesai: Number(rows[0]?.total_selesai || 0),
+        sum_nilai: Number(Number(rows[0]?.sum_nilai || 0).toFixed(2)),
+        ungraded_students: Number(rows[0]?.ungraded_students || 0)
+    };
+};
+
 // ============================================================================
-// CORE ENGINE: HITUNG STATISTIK BUTIR SOAL, MATRIKS SISWA & RELIABILITAS KR-20
+// CORE ENGINE: HITUNG STATISTIK BUTIR SOAL (PG, BS, MJ, ESSAY), MATRIKS & RELIABILITAS
 // ============================================================================
 const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null) => {
     const classIdNum = Number(targetClassId) || 0; // 0 = Semua Kelas
@@ -239,7 +281,7 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
     const questionIds = masterQuestions.map(q => q.id);
     const qPlaceholders = questionIds.map(() => '?').join(',');
 
-    // 5. Ambil seluruh opsi jawaban (untuk PG & BS) agar label A, B, C, D, E dan teksnya muncul
+    // 5A. Ambil seluruh opsi jawaban (untuk PG & BS)
     const [allOptions] = await db.query(
         `SELECT id, question_id, teks_opsi, gambar_opsi, is_correct
          FROM question_options
@@ -265,9 +307,27 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         });
     });
 
-    // 6. Tarik semua jawaban siswa untuk ujian & kelas terpilih
+    // 5B. Ambil referensi kunci & rubrik untuk soal ESSAY
+    const [allEssays] = await db.query(
+        `SELECT question_id, kunci_jawaban, kata_kunci, rubrik_penilaian, gambar_kunci
+         FROM question_essays
+         WHERE question_id IN (${qPlaceholders})`,
+        questionIds
+    );
+
+    const essayMetaByQuestion = {};
+    allEssays.forEach(es => {
+        essayMetaByQuestion[es.question_id] = {
+            kunci_jawaban: stripHtml(es.kunci_jawaban) || '-',
+            kata_kunci: stripHtml(es.kata_kunci) || '',
+            rubrik_penilaian: stripHtml(es.rubrik_penilaian) || '',
+            gambar_kunci: es.gambar_kunci || null
+        };
+    });
+
+    // 6. Tarik semua jawaban siswa (termasuk jawaban_matching untuk teks jawaban esai)
     const [allAnswers] = await db.query(
-        `SELECT question_id, student_exam_id, opsi_id, is_correct, score
+        `SELECT question_id, student_exam_id, opsi_id, jawaban_matching, is_correct, score
          FROM student_answers
          WHERE student_exam_id IN (${sePlaceholders})`,
         studentExamIds
@@ -275,21 +335,32 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
 
     const statsByQuestion = {};
     const questionTypeMap = {};
+    const questionBobotMap = {};
+
     masterQuestions.forEach(q => {
-        questionTypeMap[q.id] = String(q.tipe_soal || 'PG').toUpperCase();
+        const normalizedTipe = normalizeTipeSoal(q.tipe_soal);
+        questionTypeMap[q.id] = normalizedTipe;
+        questionBobotMap[q.id] = Number(q.bobot || 1);
         statsByQuestion[q.id] = {
             totalBenar: 0,
             totalSkorDiperoleh: 0,
             tidakMenjawab: 0,
             benarAtas: 0,
             benarBawah: 0,
+            skorAtas: 0,
+            skorBawah: 0,
             sumScoreBenar: 0,
-            opsiCounts: {}
+            opsiCounts: {},
+            scoresByStudent: {},
+            skorPenuhCount: 0,
+            skorParsialCount: 0,
+            skorNolCount: 0,
+            belumDikoreksiCount: 0
         };
     });
 
-    // Lookup cepat jawaban per siswa & soal untuk matriks siswa
     const answerLookup = {};
+    const ungradedEssayStudentExamIds = new Set();
 
     allAnswers.forEach(ans => {
         answerLookup[`${ans.student_exam_id}_${ans.question_id}`] = ans;
@@ -297,9 +368,33 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         const stat = statsByQuestion[ans.question_id];
         if (!stat) return;
 
-        const isBenarPenuh = ans.is_correct === 1;
-        const skor = Number(ans.score || 0);
+        const tipe = questionTypeMap[ans.question_id];
+        const bobot = questionBobotMap[ans.question_id] || 1;
+        const isEssay = tipe === 'ESSAY';
+        const isUngradedEssay = isEssay && (ans.is_correct === null || ans.is_correct === undefined);
+
+        if (isUngradedEssay) {
+            ungradedEssayStudentExamIds.add(ans.student_exam_id);
+            stat.belumDikoreksiCount += 1;
+        }
+
+        // Jika esai belum dikoreksi, skor sementara dianggap 0
+        const skor = isUngradedEssay ? 0 : Number(ans.score || 0);
+        const isBenarPenuh = isEssay
+            ? (!isUngradedEssay && skor >= bobot && bobot > 0)
+            : ans.is_correct === 1;
+
         stat.totalSkorDiperoleh += skor;
+        stat.scoresByStudent[ans.student_exam_id] = skor;
+
+        if (kelompokAtasSet.has(ans.student_exam_id)) stat.skorAtas += skor;
+        if (kelompokBawahSet.has(ans.student_exam_id)) stat.skorBawah += skor;
+
+        if (isEssay && !isUngradedEssay) {
+            if (skor >= bobot && bobot > 0) stat.skorPenuhCount += 1;
+            else if (skor > 0) stat.skorParsialCount += 1;
+            else stat.skorNolCount += 1;
+        }
 
         if (isBenarPenuh) {
             stat.totalBenar += 1;
@@ -323,17 +418,31 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
     // 7. Hitung Rumus Statistik per Butir Soal
     const hasilAnalisisSoal = [];
     let sumPQ = 0;
+    let sumItemVariances = 0;
     const totalSoal = masterQuestions.length;
+    const hasEssay = masterQuestions.some(q => isEssayType(q.tipe_soal));
 
     masterQuestions.forEach((q, idx) => {
         const data = statsByQuestion[q.id];
         const tipe = questionTypeMap[q.id];
         const bobot = Number(q.bobot || 1);
+        const isEssay = tipe === 'ESSAY';
+
+        // Varians butir (S_i^2) untuk Cronbach's Alpha
+        const meanItemScore = data.totalSkorDiperoleh / totalSiswa;
+        let sqDiffItem = 0;
+        studentExams.forEach(s => {
+            const xVal = data.scoresByStudent[s.student_exam_id] ?? 0;
+            sqDiffItem += Math.pow(xVal - meanItemScore, 2);
+        });
+        const itemVariance = sqDiffItem / totalSiswa;
+        sumItemVariances += itemVariance;
 
         // A. TINGKAT KESUKARAN (P)
-        const p = tipe === 'MJ'
-            ? (data.totalSkorDiperoleh / (totalSiswa * bobot))
+        const rawP = (tipe === 'MJ' || isEssay)
+            ? (bobot > 0 ? data.totalSkorDiperoleh / (totalSiswa * bobot) : 0)
             : (data.totalBenar / totalSiswa);
+        const p = Math.min(1, Math.max(0, rawP));
 
         const pDikotomi = data.totalBenar / totalSiswa;
         const qDikotomi = 1 - pDikotomi;
@@ -345,8 +454,15 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         else if (p > 0.70) kategoriKesukaran = 'Mudah';
 
         // B. DAYA PEMBEDA (D)
-        const proporsiAtas = data.benarAtas / jumlahKelompok;
-        const proporsiBawah = data.benarBawah / jumlahKelompok;
+        let proporsiAtas = 0;
+        let proporsiBawah = 0;
+        if (isEssay || tipe === 'MJ') {
+            proporsiAtas = bobot > 0 ? (data.skorAtas / (jumlahKelompok * bobot)) : 0;
+            proporsiBawah = bobot > 0 ? (data.skorBawah / (jumlahKelompok * bobot)) : 0;
+        } else {
+            proporsiAtas = data.benarAtas / jumlahKelompok;
+            proporsiBawah = data.benarBawah / jumlahKelompok;
+        }
         const dayaPembeda = proporsiAtas - proporsiBawah;
 
         let kategoriDayaPembeda = 'Jelek';
@@ -355,17 +471,42 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         else if (dayaPembeda >= 0.20) kategoriDayaPembeda = 'Cukup';
         else if (dayaPembeda <= 0) kategoriDayaPembeda = 'Revisi Total';
 
-        // C. VALIDITAS BUTIR (Point-Biserial r_pbi)
-        const meanP = data.totalBenar > 0 ? (data.sumScoreBenar / data.totalBenar) : 0;
+        // C. VALIDITAS BUTIR (Point-Biserial r_pbi untuk PG/BS; Pearson r_xy untuk Essay/MJ)
         let validitas = 0;
-        if (standarDeviasiTotal > 0 && qDikotomi > 0 && pDikotomi > 0) {
-            validitas = ((meanP - meanTotal) / standarDeviasiTotal) * Math.sqrt(pDikotomi / qDikotomi);
+        if (isEssay || tipe === 'MJ') {
+            // Korelasi Product-Moment Pearson antara skor butir (X) dan nilai total ujian (Y)
+            let sumX = 0;
+            let sumY = 0;
+            let sumXY = 0;
+            let sumX2 = 0;
+            let sumY2 = 0;
+            studentExams.forEach(s => {
+                const x = data.scoresByStudent[s.student_exam_id] ?? 0;
+                const y = studentScoreMap[s.student_exam_id] ?? 0;
+                sumX += x;
+                sumY += y;
+                sumXY += x * y;
+                sumX2 += x * x;
+                sumY2 += y * y;
+            });
+            const numerator = (totalSiswa * sumXY) - (sumX * sumY);
+            const denomX = (totalSiswa * sumX2) - (sumX * sumX);
+            const denomY = (totalSiswa * sumY2) - (sumY * sumY);
+            if (denomX > 0 && denomY > 0) {
+                validitas = numerator / Math.sqrt(denomX * denomY);
+            }
+        } else {
+            const meanP = data.totalBenar > 0 ? (data.sumScoreBenar / data.totalBenar) : 0;
+            if (standarDeviasiTotal > 0 && qDikotomi > 0 && pDikotomi > 0) {
+                validitas = ((meanP - meanTotal) / standarDeviasiTotal) * Math.sqrt(pDikotomi / qDikotomi);
+            }
         }
         const statusValiditas = validitas >= 0.30 ? 'Valid' : 'Tidak Valid';
 
-        // D. ANALISIS PENGECOH (Khusus PG & BS)
+        // D. ANALISIS PENGECOH (PG & BS) / REFERENSI RUBRIK (ESSAY)
         let kunciJawaban = '-';
         const daftarOpsiAnalisis = [];
+        let essayAnalisis = null;
 
         if (tipe === 'PG' || tipe === 'BS') {
             const opsiList = optionsByQuestion[q.id] || [];
@@ -397,6 +538,23 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
                     status: statusPengecoh
                 });
             });
+        } else if (isEssay) {
+            const meta = essayMetaByQuestion[q.id] || {};
+            kunciJawaban = 'Rubrik Uraian';
+            essayAnalisis = {
+                kunci_jawaban: meta.kunci_jawaban || '-',
+                kata_kunci: meta.kata_kunci || '-',
+                rubrik_penilaian: meta.rubrik_penilaian || '-',
+                gambar_kunci: meta.gambar_kunci || null,
+                bobot_maks: bobot,
+                rata_skor: Number(meanItemScore.toFixed(2)),
+                rata_skor_atas: Number((data.skorAtas / jumlahKelompok).toFixed(2)),
+                rata_skor_bawah: Number((data.skorBawah / jumlahKelompok).toFixed(2)),
+                skor_penuh_count: data.skorPenuhCount,
+                skor_parsial_count: data.skorParsialCount,
+                skor_nol_count: data.skorNolCount,
+                belum_dikoreksi_count: data.belumDikoreksiCount
+            };
         } else {
             kunciJawaban = 'Pasangan MJ';
         }
@@ -406,7 +564,7 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         if (dayaPembeda <= 0 || validitas < 0.15) {
             rekomendasi = 'Buang / Ganti Soal';
         } else if (validitas < 0.30 || dayaPembeda < 0.20) {
-            rekomendasi = 'Revisi Soal / Pengecoh';
+            rekomendasi = isEssay ? 'Revisi Soal / Rubrik' : 'Revisi Soal / Pengecoh';
         }
 
         hasilAnalisisSoal.push({
@@ -420,9 +578,10 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
             jumlah_salah: totalSiswa - data.totalBenar,
             benar_atas: data.benarAtas,
             benar_bawah: data.benarBawah,
-            proporsi_p: Number(pDikotomi.toFixed(3)),
-            proporsi_q: Number(qDikotomi.toFixed(3)),
-            varians_pq: Number(pqItem.toFixed(4)),
+            rata_skor: Number(meanItemScore.toFixed(2)),
+            proporsi_p: Number(p.toFixed(3)),
+            proporsi_q: Number((1 - p).toFixed(3)),
+            varians_pq: Number((isEssay ? itemVariance : pqItem).toFixed(4)),
             kesukaran: {
                 indeks: Number(p.toFixed(2)),
                 kategori: kategoriKesukaran
@@ -433,10 +592,12 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
             },
             validitas: {
                 r_pbi: Number(validitas.toFixed(2)),
+                metode: isEssay ? 'Pearson r_xy' : 'Point-Biserial',
                 status: statusValiditas
             },
             rekomendasi,
-            opsi_analisis: daftarOpsiAnalisis
+            opsi_analisis: daftarOpsiAnalisis,
+            essay_analisis: essayAnalisis
         });
     });
 
@@ -452,27 +613,43 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         const jawabanStatus = [];
         const jawabanKode = [];
         const jawabanSkor = [];
+        const jawabanGraded = [];
+        const jawabanTeks = [];
 
         let jumlahBenar = 0;
         let jumlahSalah = 0;
         let skorPG = 0;
         let skorBS = 0;
         let skorMJ = 0;
+        let skorEssay = 0;
+        let essayBelumDikoreksiSiswa = 0;
 
         masterQuestions.forEach((q) => {
             const tipe = questionTypeMap[q.id];
+            const bobot = questionBobotMap[q.id] || 1;
+            const isEssay = tipe === 'ESSAY';
             const ans = answerLookup[`${s.student_exam_id}_${q.id}`];
 
             if (!ans) {
                 jawabanStatus.push(0);
-                jawabanKode.push('-');
+                jawabanKode.push(isEssay ? 'Kosong' : '-');
                 jawabanSkor.push(0);
+                jawabanGraded.push(!isEssay);
+                jawabanTeks.push(isEssay ? '' : null);
                 jumlahSalah += 1;
+                if (isEssay) essayBelumDikoreksiSiswa += 1;
                 return;
             }
 
-            const isBenar = ans.is_correct === 1 ? 1 : 0;
-            const skor = Number(ans.score || 0);
+            const isUngradedEssay = isEssay && (ans.is_correct === null || ans.is_correct === undefined);
+            const skor = isUngradedEssay ? 0 : Number(ans.score || 0);
+            const isBenar = isEssay
+                ? (!isUngradedEssay && skor >= bobot && bobot > 0 ? 1 : 0)
+                : (ans.is_correct === 1 ? 1 : 0);
+
+            if (isUngradedEssay) {
+                essayBelumDikoreksiSiswa += 1;
+            }
 
             if (isBenar === 1) jumlahBenar += 1;
             else jumlahSalah += 1;
@@ -480,9 +657,15 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
             if (tipe === 'PG') skorPG += skor;
             else if (tipe === 'BS') skorBS += skor;
             else if (tipe === 'MJ') skorMJ += skor;
+            else if (isEssay) skorEssay += skor;
 
             let kodeDipilih = '-';
-            if (ans.opsi_id && optionCodeById[ans.opsi_id]) {
+            let teksEsai = null;
+
+            if (isEssay) {
+                teksEsai = ans.jawaban_matching ? stripHtml(ans.jawaban_matching) : '';
+                kodeDipilih = isUngradedEssay ? 'Belum Koreksi' : `${Number(skor.toFixed(2))}/${bobot}`;
+            } else if (ans.opsi_id && optionCodeById[ans.opsi_id]) {
                 kodeDipilih = optionCodeById[ans.opsi_id];
             } else if (tipe === 'MJ') {
                 kodeDipilih = isBenar === 1 ? 'Benar' : skor > 0 ? 'Parsial' : 'Salah';
@@ -491,6 +674,8 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
             jawabanStatus.push(isBenar);
             jawabanKode.push(kodeDipilih);
             jawabanSkor.push(Number(skor.toFixed(2)));
+            jawabanGraded.push(!isUngradedEssay);
+            jawabanTeks.push(teksEsai);
         });
 
         return {
@@ -505,32 +690,41 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
             jawaban_status: jawabanStatus,
             jawaban_kode: jawabanKode,
             jawaban_skor: jawabanSkor,
+            jawaban_graded: jawabanGraded,
+            jawaban_teks: jawabanTeks,
             jumlah_benar: jumlahBenar,
             jumlah_salah: jumlahSalah,
             skor_pg: Number(skorPG.toFixed(2)),
             skor_bs: Number(skorBS.toFixed(2)),
             skor_mj: Number(skorMJ.toFixed(2)),
+            skor_essay: Number(skorEssay.toFixed(2)),
+            essay_belum_dikoreksi: essayBelumDikoreksiSiswa,
             nilai_akhir: Number(Number(s.nilai_akhir || 0).toFixed(2))
         };
     });
 
-    // 9. RELIABILITAS UJIAN (KR-20)
-    let reliabilitasKR20 = 0;
+    // 9. RELIABILITAS UJIAN (KR-20 untuk Objektif Murni; Cronbach's Alpha jika memuat Essay)
+    let reliabilitasNilai = 0;
     if (totalSoal > 1 && variansTotal > 0) {
-        reliabilitasKR20 = (totalSoal / (totalSoal - 1)) * (1 - (sumPQ / variansTotal));
+        if (hasEssay) {
+            reliabilitasNilai = (totalSoal / (totalSoal - 1)) * (1 - (sumItemVariances / variansTotal));
+        } else {
+            reliabilitasNilai = (totalSoal / (totalSoal - 1)) * (1 - (sumPQ / variansTotal));
+        }
     }
 
     let kategoriReliabilitas = 'Sangat Rendah';
-    if (reliabilitasKR20 >= 0.80) kategoriReliabilitas = 'Sangat Tinggi (Konsisten)';
-    else if (reliabilitasKR20 >= 0.60) kategoriReliabilitas = 'Tinggi';
-    else if (reliabilitasKR20 >= 0.40) kategoriReliabilitas = 'Sedang';
-    else if (reliabilitasKR20 >= 0.20) kategoriReliabilitas = 'Rendah';
+    if (reliabilitasNilai >= 0.80) kategoriReliabilitas = 'Sangat Tinggi (Konsisten)';
+    else if (reliabilitasNilai >= 0.60) kategoriReliabilitas = 'Tinggi';
+    else if (reliabilitasNilai >= 0.40) kategoriReliabilitas = 'Sedang';
+    else if (reliabilitasNilai >= 0.20) kategoriReliabilitas = 'Rendah';
 
     const ringkasanKualitas = {
         total_soal: totalSoal,
         jumlah_pg: hasilAnalisisSoal.filter(s => s.tipe_soal === 'PG').length,
         jumlah_bs: hasilAnalisisSoal.filter(s => s.tipe_soal === 'BS').length,
         jumlah_mj: hasilAnalisisSoal.filter(s => s.tipe_soal === 'MJ').length,
+        jumlah_essay: hasilAnalisisSoal.filter(s => s.tipe_soal === 'ESSAY').length,
         valid: hasilAnalisisSoal.filter(s => s.validitas.status === 'Valid').length,
         tidak_valid: hasilAnalisisSoal.filter(s => s.validitas.status !== 'Valid').length,
         pertahankan: hasilAnalisisSoal.filter(s => s.rekomendasi.startsWith('Pertahankan')).length,
@@ -541,7 +735,11 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
         mudah: hasilAnalisisSoal.filter(s => s.kesukaran.kategori === 'Mudah').length
     };
 
+    const snapshot = await getLiveExamSnapshot(exam.id, classIdNum);
+
     const finalReportJSON = {
+        schema_version: 2,
+        snapshot,
         statistik_kelas: {
             total_siswa: totalSiswa,
             jumlah_kelompok_27: jumlahKelompok,
@@ -553,9 +751,12 @@ const computeAnalysisData = async (exam, targetClassId, daftarKelasCache = null)
             rata_rata_nilai: Number(meanTotal.toFixed(2)),
             varians_total: Number(variansTotal.toFixed(2)),
             standar_deviasi: Number(standarDeviasiTotal.toFixed(2)),
-            jumlah_pq: Number(sumPQ.toFixed(4)),
+            jumlah_pq: Number((hasEssay ? sumItemVariances : sumPQ).toFixed(4)),
+            has_essay: hasEssay,
+            siswa_belum_dikoreksi_essay: ungradedEssayStudentExamIds.size,
             reliabilitas_ujian: {
-                kr_20: Number(reliabilitasKR20.toFixed(2)),
+                kr_20: Number(reliabilitasNilai.toFixed(2)),
+                metode: hasEssay ? "Cronbach's Alpha (α)" : 'KR-20',
                 kategori: kategoriReliabilitas
             },
             ringkasan_kualitas: ringkasanKualitas
@@ -614,10 +815,24 @@ const getAnalysisReport = async (req, res) => {
                 ? JSON.parse(cached[0].analysis_data)
                 : cached[0].analysis_data;
 
-            // Pastikan cache memiliki field KKM dan matriks_siswa terbaru
-            if (parsed?.statistik_kelas?.kkm !== undefined && parsed?.matriks_siswa !== undefined) {
-                reportData = parsed;
-                lastProcessed = cached[0].last_processed;
+            const isV2Schema =
+                parsed?.schema_version === 2 &&
+                parsed?.statistik_kelas?.kkm !== undefined &&
+                parsed?.matriks_siswa !== undefined &&
+                parsed?.snapshot !== undefined;
+
+            if (isV2Schema) {
+                const liveSnap = await getLiveExamSnapshot(access.exam.id, classId);
+                const cachedSnap = parsed.snapshot;
+                const isUpToDate =
+                    cachedSnap.total_selesai === liveSnap.total_selesai &&
+                    cachedSnap.sum_nilai === liveSnap.sum_nilai &&
+                    cachedSnap.ungraded_students === liveSnap.ungraded_students;
+
+                if (isUpToDate) {
+                    reportData = parsed;
+                    lastProcessed = cached[0].last_processed;
+                }
             }
         }
 

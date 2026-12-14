@@ -2,7 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { 
   Clock, AlertTriangle, LogOut, CheckCircle2, ChevronLeft, ChevronRight, 
-  Play, Info, Wifi, WifiOff, RefreshCw, CloudCheck, CloudUpload, ShieldAlert, Send
+  Play, Info, Wifi, WifiOff, RefreshCw, CloudCheck, CloudUpload, ShieldAlert, Send,
+  AlignLeft, Eraser
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { toast } from 'sonner';
@@ -15,6 +16,34 @@ const stripHtml = (html) => {
   let tmp = document.createElement("DIV");
   tmp.innerHTML = html;
   return tmp.textContent || tmp.innerText || "";
+};
+
+const normalizeSoalType = (rawType) => {
+  const type = String(rawType || '').trim().toLowerCase();
+  if (type === 'essay' || type === 'esai' || type === 'uraian') return 'essay';
+  if (type === 'menjodohkan' || type === 'matching' || type === 'mj') return 'menjodohkan';
+  if (type === 'bs' || type === 'benar_salah' || type === 'benarsalah' || type === 'benar-salah') return 'bs';
+  return 'pg';
+};
+
+const isQuestionAnswered = (qItem, ans) => {
+  if (!ans) return false;
+  const qType = normalizeSoalType(qItem?.tipe_soal || qItem?.soal?.tipe_soal);
+  if (qType === 'essay' || qType === 'menjodohkan') {
+    return (
+      ans.jawaban_matching !== null &&
+      ans.jawaban_matching !== undefined &&
+      String(ans.jawaban_matching).trim() !== ''
+    );
+  }
+  return ans.opsi_id !== null && ans.opsi_id !== undefined;
+};
+
+const countWordsAndChars = (text) => {
+  const raw = String(text || '');
+  const trimmed = raw.trim();
+  const words = trimmed ? trimmed.split(/\s+/).length : 0;
+  return { words, chars: raw.length };
 };
 
 const fixImageUrl = (imagePath) => {
@@ -114,6 +143,25 @@ const CbtArena = () => {
   const [jawabanTersimpan, setJawabanTersimpan] = useState(null);
   const [jawabanText, setJawabanText] = useState('');
   const [raguRagu, setRaguRagu] = useState(false);
+
+  // Ref selalu menyimpan state terbaru jawaban aktif (anti-hilang saat submit/timeout mendadak)
+  const latestActiveAnswerRef = useRef({
+    questionId: null,
+    qType: 'pg',
+    opsiId: null,
+    textValue: '',
+    isDoubt: false
+  });
+
+  useEffect(() => {
+    latestActiveAnswerRef.current = {
+      questionId: soalAktif?.id || null,
+      qType: normalizeSoalType(soalAktif?.tipe_soal || soalAktif?.jenis_soal),
+      opsiId: jawabanTersimpan,
+      textValue: jawabanText,
+      isDoubt: raguRagu
+    };
+  }, [soalAktif, jawabanTersimpan, jawabanText, raguRagu]);
 
   // === STATE KONEKSI & ANTREAN SYNC ===
   const [isOnline, setIsOnline] = useState(navigator.onLine);
@@ -216,6 +264,21 @@ const CbtArena = () => {
       });
     }
   }, [navigate]);
+
+  // Gabungkan ketikan aktif terakhir (khususnya Essay) ke map jawaban sebelum submit
+  const buildMergedAnswersSnapshot = useCallback((baseMap = null) => {
+    const merged = { ...(baseMap || answersMap || {}) };
+    const active = latestActiveAnswerRef.current;
+    if (active.questionId) {
+      merged[active.questionId] = {
+        question_id: active.questionId,
+        opsi_id: (active.qType === 'pg' || active.qType === 'bs') ? active.opsiId : null,
+        jawaban_matching: (active.qType === 'menjodohkan' || active.qType === 'essay') ? active.textValue : null,
+        is_doubt: active.isDoubt ? 1 : 0
+      };
+    }
+    return merged;
+  }, [answersMap]);
 
   // ============================================================================
   // SYNC ENGINE: KIRIM ANTREAN JAWABAN SAAT ONLINE (LIVE KE MONITORING)
@@ -349,20 +412,28 @@ const CbtArena = () => {
       rescuePayloadRef.current.studentExamId ||
       studentExamId;
 
-    const effectiveMap =
+    const rawMap =
       overrideAnswersMap ||
       rescuePayloadRef.current.answersMap ||
       answersMap;
+
+    const effectiveMap = overrideAnswersMap
+      ? rawMap
+      : buildMergedAnswersSnapshot(rawMap);
 
     if (!effectiveExamId) {
       toast.error("ID sesi ujian tidak ditemukan.");
       return;
     }
 
+    if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+
     rescuePayloadRef.current = {
       studentExamId: effectiveExamId,
       answersMap: effectiveMap
     };
+
+    persistVault({ answersMap: effectiveMap });
 
     setIsSubmitting(true);
     setRescueForceFlag(isForceSubmit);
@@ -407,7 +478,7 @@ const CbtArena = () => {
         toast.error(errorMsg);
       }
     }
-  }, [isSubmitting, tokenKeluar, studentExamId, answersMap, keluarUjianAman]);
+  }, [isSubmitting, tokenKeluar, studentExamId, answersMap, buildMergedAnswersSnapshot, persistVault, keluarUjianAman]);
 
   // Auto-retry saat Modal Penyelamat Koneksi terbuka
   useEffect(() => {
@@ -673,6 +744,7 @@ const CbtArena = () => {
 
     const qId = currentItem.soal.id;
     const currentTipe = currentItem.tipe_soal || 'PG';
+    const normalizedType = normalizeSoalType(currentTipe);
     const savedAns = answersMap[qId] || {
       opsi_id: currentItem.jawaban_tersimpan?.opsi_id || null,
       jawaban_matching: currentItem.jawaban_tersimpan?.jawaban_matching || null,
@@ -684,8 +756,7 @@ const CbtArena = () => {
     setActiveKiri(null);
     setLinesMj([]);
 
-    const lowerTipe = currentTipe.toLowerCase();
-    if (lowerTipe === 'mj' || lowerTipe === 'matching' || lowerTipe === 'menjodohkan') {
+    if (normalizedType === 'menjodohkan') {
       const kiri = (currentItem.pilihan || []).map(p => ({
         id: p.id,
         teks: p.kunci_kiri,
@@ -720,9 +791,13 @@ const CbtArena = () => {
       setMjMatches(parsedMatches);
       setJawabanText(savedDb);
       setJawabanTersimpan(null);
+    } else if (normalizedType === 'essay') {
+      setJawabanTersimpan(null);
+      setJawabanText(savedAns.jawaban_matching || '');
+      setMjMatches([]);
     } else {
       setJawabanTersimpan(savedAns.opsi_id || null);
-      setJawabanText(savedAns.jawaban_matching || '');
+      setJawabanText('');
       setMjMatches([]);
     }
 
@@ -888,19 +963,15 @@ const CbtArena = () => {
   }, [timeOutMode, timeoutCountdown, isSubmitting, submitUjianSelesai]);
 
   const getQuestionType = () => {
-    const type = (soalAktif?.tipe_soal || soalAktif?.jenis_soal || '').toLowerCase();
-    if (type === 'essay' || type === 'uraian') return 'essay';
-    if (type === 'menjodohkan' || type === 'matching' || type === 'mj') return 'menjodohkan';
-    if (type === 'bs' || type === 'benar_salah' || type === 'benarsalah' || type === 'benar-salah') return 'bs';
-    return 'pg';
+    return normalizeSoalType(soalAktif?.tipe_soal || soalAktif?.jenis_soal);
   };
 
   // ============================================================================
-  // SIMPAN JAWABAN KE LOKAL INSTAN + TRIGGER LIVE SYNC (DEBOUNCE 1.2 DETIK)
+  // SIMPAN JAWABAN KE LOKAL INSTAN + TRIGGER LIVE SYNC (DEBOUNCE)
   // ============================================================================
-  const recordAnswerLocally = (opsiId = null, textValue = null, isDoubt = raguRagu) => {
+  const recordAnswerLocally = (opsiId = null, textValue = null, isDoubt = raguRagu, debounceMs = 1200) => {
     const currentQuestionId = soalAktif?.id;
-    if (!currentQuestionId) return;
+    if (!currentQuestionId) return null;
 
     const qType = getQuestionType();
     const updatedEntry = {
@@ -929,34 +1000,63 @@ const CbtArena = () => {
       if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
       syncTimerRef.current = setTimeout(() => {
         flushSyncQueue(nextMap, studentExamId);
-      }, 1200);
+      }, debounceMs);
     } else {
       setIsOnline(false);
       setSyncStatus('offline');
     }
+
+    return nextMap;
   };
 
   const handlePilihJawabanPG = (opsiId) => {
     setJawabanTersimpan(opsiId);
-    recordAnswerLocally(opsiId, null, raguRagu);
+    recordAnswerLocally(opsiId, null, raguRagu, 1200);
+  };
+
+  // Real-time local persistence saat mengetik Essay (0ms ke LocalStorage, debounce sync server)
+  const handleChangeEssay = (val) => {
+    setJawabanText(val);
+    recordAnswerLocally(null, val, raguRagu, 1500);
+  };
+
+  const handleClearEssay = () => {
+    setJawabanText('');
+    const nextMap = recordAnswerLocally(null, '', raguRagu, 500);
+    if (navigator.onLine && nextMap) {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      flushSyncQueue(nextMap, studentExamId);
+    }
   };
 
   const handleBlurTextBased = () => {
-    recordAnswerLocally(null, jawabanText, raguRagu);
+    const nextMap = recordAnswerLocally(null, jawabanText, raguRagu, 400);
+    if (navigator.onLine && nextMap) {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      flushSyncQueue(nextMap, studentExamId);
+    }
   };
 
   const handleToggleRagu = () => {
     const newVal = !raguRagu;
     setRaguRagu(newVal);
-    recordAnswerLocally(jawabanTersimpan, jawabanText, newVal);
+    recordAnswerLocally(jawabanTersimpan, jawabanText, newVal, 800);
   };
 
   const handleNavigasiSoal = (targetNomor) => {
     const qType = getQuestionType();
     if (qType === 'essay' || qType === 'menjodohkan') {
-      recordAnswerLocally(null, jawabanText, raguRagu);
+      recordAnswerLocally(null, jawabanText, raguRagu, 800);
     }
     setNomorAktif(targetNomor);
+  };
+
+  const handleOpenModalSelesai = () => {
+    const qType = getQuestionType();
+    if (qType === 'essay' || qType === 'menjodohkan') {
+      recordAnswerLocally(null, jawabanText, raguRagu, 400);
+    }
+    setShowModalSelesai(true);
   };
 
   const handleKlikKiriMJ = (kiriObj) => setActiveKiri(kiriObj);
@@ -972,10 +1072,10 @@ const CbtArena = () => {
 
     const stringForDb = newMatches.map(m => `${stripHtml(m.kiri.teks)}:${stripHtml(m.kanan.teks)}`).join('|');
     setJawabanText(stringForDb);
-    recordAnswerLocally(null, stringForDb, raguRagu);
+    recordAnswerLocally(null, stringForDb, raguRagu, 1200);
   };
 
-  // Socket Listener untuk Force Finish / Force Logout dari Pengawas
+  // Socket Listener untuk Force Finish / Force Logout / Live Question Update dari Pengawas/Guru
   useEffect(() => {
     if (siswaId && siswaId !== 'guest') {
       socket.emit('student:join', { siswa_id: siswaId, exam_id: Number(examId) });
@@ -1008,15 +1108,28 @@ const CbtArena = () => {
     const handleLiveQuestionUpdate = (payload) => {
       if (!payload || String(payload.exam_id) !== String(examId)) return;
 
+      let switchedTypeQuestionId = null;
+      let newNormalizedType = null;
+
       setAllQuestions((prevQuestions) => {
         let updatedNomor = null;
 
         const nextQuestions = prevQuestions.map((qItem) => {
           if (String(qItem.soal?.id) === String(payload.question_id)) {
             updatedNomor = qItem.nomor_urut;
+            const oldNormType = normalizeSoalType(qItem.tipe_soal);
+            const nextRawType = payload.tipe_soal || qItem.tipe_soal;
+            const nextNormType = normalizeSoalType(nextRawType);
+
+            if (oldNormType !== nextNormType) {
+              switchedTypeQuestionId = qItem.soal.id;
+              newNormalizedType = nextNormType;
+            }
 
             let updatedPilihan = qItem.pilihan;
-            if (Array.isArray(payload.pilihan) && payload.pilihan.length > 0) {
+            if (nextNormType === 'essay') {
+              updatedPilihan = [];
+            } else if (Array.isArray(payload.pilihan) && payload.pilihan.length > 0) {
               const incomingMap = new Map(payload.pilihan.map((opt) => [String(opt.id), opt]));
               const existingIds = new Set(qItem.pilihan.map((opt) => String(opt.id)));
 
@@ -1030,7 +1143,7 @@ const CbtArena = () => {
 
             return {
               ...qItem,
-              tipe_soal: payload.tipe_soal || qItem.tipe_soal,
+              tipe_soal: nextRawType,
               soal: {
                 ...qItem.soal,
                 ...payload.soal
@@ -1040,6 +1153,21 @@ const CbtArena = () => {
           }
           return qItem;
         });
+
+        // Bersihkan sisa jawaban yang tidak kompatibel jika guru mengubah tipe soal (misal PG <-> ESSAY)
+        if (switchedTypeQuestionId !== null) {
+          setAnswersMap((prevAns) => {
+            const existing = prevAns[switchedTypeQuestionId];
+            if (!existing) return prevAns;
+            const cleanedEntry = {
+              ...existing,
+              opsi_id: (newNormalizedType === 'pg' || newNormalizedType === 'bs') ? existing.opsi_id : null,
+              jawaban_matching: (newNormalizedType === 'essay' || newNormalizedType === 'menjodohkan') ? existing.jawaban_matching : null
+            };
+            dirtyIdsRef.current.add(switchedTypeQuestionId);
+            return { ...prevAns, [switchedTypeQuestionId]: cleanedEntry };
+          });
+        }
 
         try {
           const rawVault = localStorage.getItem(VAULT_KEY);
@@ -1088,6 +1216,13 @@ const CbtArena = () => {
     return { bg: 'bg-red-600 animate-pulse', text: 'text-white', progress: 'bg-red-400' };
   };
   const timerTheme = getTimerColors();
+
+  // Hitung ringkasan soal terjawab untuk indikator navigasi & modal selesai
+  const totalTerjawabCount = allQuestions.reduce((acc, qItem) => {
+    const ans = answersMap[qItem.soal.id];
+    return acc + (isQuestionAnswered(qItem, ans) ? 1 : 0);
+  }, 0);
+  const totalBelumDijawabCount = Math.max(0, allQuestions.length - totalTerjawabCount);
 
   // ============================================================================
   // RENDER KHUSUS MODE KIRIM JAWABAN TERTUNDA (WAKTU JADWAL SUDAH BERAKHIR)
@@ -1206,6 +1341,7 @@ const CbtArena = () => {
   }
 
   const qType = getQuestionType();
+  const essayStats = qType === 'essay' ? countWordsAndChars(jawabanText) : { words: 0, chars: 0 };
 
   return (
     <div className="min-h-screen bg-slate-100 flex flex-col select-none fixed inset-0 z-50 overflow-y-auto">
@@ -1295,8 +1431,12 @@ const CbtArena = () => {
                 Soal No. <span className="text-indigo-600">{nomorAktif}</span>
                 <span className="text-xs font-semibold text-slate-400 ml-2">/ {allQuestions.length}</span>
               </h2>
-              <span className="px-3 py-1 bg-indigo-100 text-indigo-700 rounded-lg text-xs md:text-sm font-bold uppercase tracking-wider">
-                {qType === 'essay' ? 'Esai' : qType === 'menjodohkan' ? 'Menjodohkan' : qType === 'bs' ? 'Benar / Salah' : 'Pilihan Ganda'}
+              <span className={`px-3 py-1 rounded-lg text-xs md:text-sm font-bold uppercase tracking-wider ${
+                qType === 'essay'
+                  ? 'bg-purple-100 text-purple-800 border border-purple-200'
+                  : 'bg-indigo-100 text-indigo-700'
+              }`}>
+                {qType === 'essay' ? 'Uraian / Esai' : qType === 'menjodohkan' ? 'Menjodohkan' : qType === 'bs' ? 'Benar / Salah' : 'Pilihan Ganda'}
               </span>
             </div>
 
@@ -1318,14 +1458,48 @@ const CbtArena = () => {
               </div>
 
               {qType === 'essay' && (
-                <div className="mt-4">
+                <div className="mt-4 space-y-3">
+                  <div className="bg-purple-50 border border-purple-200 p-3.5 rounded-xl flex items-start gap-3 text-purple-900">
+                    <AlignLeft size={18} className="shrink-0 mt-0.5 text-purple-700" />
+                    <p className="text-xs md:text-sm font-medium leading-relaxed">
+                      Ini adalah soal tipe <strong>Uraian / Esai</strong>. Tuliskan jawaban Anda secara jelas dan lengkap pada kolom di bawah ini. Jawaban otomatis tersimpan di perangkat setiap kali Anda mengetik.
+                    </p>
+                  </div>
+
                   <textarea
-                    className="w-full min-h-50 p-4 border-2 border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 text-lg text-slate-700 transition-all resize-y"
-                    placeholder="Ketik jawaban esai Anda di sini..."
+                    className="w-full min-h-[220px] p-4 border-2 border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 text-base md:text-lg text-slate-800 leading-relaxed transition-all resize-y select-text bg-white"
+                    placeholder="Ketik jawaban uraian / esai Anda di sini..."
                     value={jawabanText}
-                    onChange={(e) => setJawabanText(e.target.value)}
+                    onChange={(e) => handleChangeEssay(e.target.value)}
                     onBlur={handleBlurTextBased}
                   />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 bg-slate-50 border border-slate-200 px-3.5 py-2.5 rounded-xl">
+                    <div className="flex items-center gap-3 font-semibold">
+                      <span>{essayStats.words} kata</span>
+                      <span className="text-slate-300">•</span>
+                      <span>{essayStats.chars} karakter</span>
+                      {jawabanText.trim().length > 0 && (
+                        <>
+                          <span className="text-slate-300">•</span>
+                          <span className="text-emerald-700 inline-flex items-center gap-1">
+                            <CheckCircle2 size={13} /> Tersimpan di HP
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {jawabanText.trim().length > 0 && (
+                      <button
+                        type="button"
+                        onClick={handleClearEssay}
+                        className="inline-flex items-center gap-1 text-rose-600 hover:text-rose-700 font-bold px-2 py-1 rounded-lg hover:bg-rose-50 transition-colors"
+                      >
+                        <Eraser size={13} />
+                        <span>Kosongkan Jawaban</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1500,6 +1674,9 @@ const CbtArena = () => {
               <h3 className="text-lg font-black text-slate-800 flex items-center gap-2">
                  Navigasi Soal
               </h3>
+              <span className="text-xs font-extrabold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-lg">
+                {totalTerjawabCount}/{allQuestions.length}
+              </span>
             </div>
 
             <div className="flex flex-wrap gap-3 text-[10px] md:text-xs mb-6 font-bold text-slate-600 justify-center">
@@ -1511,9 +1688,7 @@ const CbtArena = () => {
             <div className="grid grid-cols-5 sm:grid-cols-8 lg:grid-cols-5 gap-2 max-h-[40vh] overflow-y-auto p-1 scrollbar-thin scrollbar-thumb-slate-300">
               {allQuestions.map((qItem) => {
                 const ans = answersMap[qItem.soal.id];
-                const sudahDijawab = ans
-                  ? (ans.opsi_id !== null || (ans.jawaban_matching !== null && String(ans.jawaban_matching).trim() !== ''))
-                  : false;
+                const sudahDijawab = isQuestionAnswered(qItem, ans);
                 const isRagu = ans ? (ans.is_doubt === 1 || ans.is_doubt === true) : false;
 
                 let btnClass = 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100';
@@ -1548,7 +1723,7 @@ const CbtArena = () => {
 
             {waktuBerjalan >= minWorkTime ? (
               <button
-                onClick={() => setShowModalSelesai(true)}
+                onClick={handleOpenModalSelesai}
                 className="w-full mt-6 bg-red-50 hover:bg-red-600 text-red-600 hover:text-white font-black py-4 rounded-xl border-2 border-red-200 hover:border-red-600 flex items-center justify-center gap-2 transition-all shadow-sm group"
               >
                 <LogOut size={20} className="group-hover:-translate-x-1 transition-transform" /> SELESAI UJIAN
@@ -1571,9 +1746,23 @@ const CbtArena = () => {
               <CheckCircle2 size={32} />
             </div>
             <h3 className="text-2xl font-black text-slate-800 text-center mb-2">Selesai Ujian?</h3>
-            <p className="text-slate-600 text-center text-sm md:text-base mb-6">
+            <p className="text-slate-600 text-center text-sm md:text-base mb-4">
               Seluruh jawaban Anda sudah diamankan di perangkat dan akan langsung dikirim ke server saat menekan konfirmasi.
             </p>
+
+            {/* Ringkasan Pengerjaan */}
+            <div className="mb-5 p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs space-y-1.5">
+              <div className="flex justify-between font-bold text-slate-700">
+                <span>Soal Terjawab:</span>
+                <span className="text-emerald-700">{totalTerjawabCount} dari {allQuestions.length} Soal</span>
+              </div>
+              {totalBelumDijawabCount > 0 && (
+                <div className="flex justify-between font-bold text-amber-700">
+                  <span>Belum Dijawab:</span>
+                  <span>{totalBelumDijawabCount} Soal</span>
+                </div>
+              )}
+            </div>
 
             <div className="mb-8">
               <label className="block text-sm font-bold text-slate-700 mb-2 uppercase tracking-wide">Token Keluar (Tanya Pengawas)</label>
@@ -1582,7 +1771,7 @@ const CbtArena = () => {
                 value={tokenKeluar}
                 onChange={(e) => setTokenKeluar(e.target.value.toUpperCase())}
                 placeholder="Masukkan 6 Digit Token"
-                className="w-full p-4 border-2 border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/20 text-center font-mono text-2xl font-black tracking-[0.5em] transition-all uppercase"
+                className="w-full p-4 border-2 border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/20 text-center font-mono text-2xl font-black tracking-[0.5em] transition-all uppercase select-text"
                 maxLength={6}
               />
             </div>

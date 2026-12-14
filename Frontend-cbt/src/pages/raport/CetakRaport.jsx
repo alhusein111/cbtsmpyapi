@@ -76,6 +76,15 @@ const formatScoreDisplay = (val) => {
   return num.toFixed(2).replace('.', ',');
 };
 
+// Hanya tampilkan peringkat 1 s/d 10; peringkat di atas 10 ditampilkan '-'
+const formatRankingDisplay = (rawRank) => {
+  const num = Number(rawRank);
+  if (!Number.isNaN(num) && num >= 1 && num <= 10) {
+    return String(num);
+  }
+  return '-';
+};
+
 // ============================================================================
 // BUILDER HTML DOKUMEN F4 (215.9mm x 330.1mm) UNTUK PREVIEW & PRINT PDF
 // ============================================================================
@@ -140,28 +149,38 @@ const buildRaportHtmlDocument = (docs) => {
     </div>
   `;
 
+  // Blok tanda tangan 3 kolom sejajar:
+  // Baris 1: Tanggal (kanan atas)
+  // Baris 2: "Mengetahui," (kiri & tengah)
+  // Baris 3: Orang Tua, | Kepala Sekolah | Wali Kelas (sejajar horizontal)
+  // Baris 4: Ruang tanda tangan (tinggi identik)
+  // Baris 5: Nama terang / garis tanda tangan (sejajar horizontal)
   const renderSignatureHtml = (tandaTangan, compact = false) => `
     <table class="ttd-table ${compact ? 'compact' : ''}">
       <tr>
-        <td style="width: 33.33%;">
-          <div>Mengetahui</div>
-          <div>Orang Tua,</div>
-          <div class="ttd-gap"></div>
-          <div class="bold">( ........................................ )</div>
-        </td>
-        <td style="width: 33.33%;">
-          <div>&nbsp;</div>
-          <div>Mengetahui,</div>
-          <div>Kepala Sekolah</div>
-          <div class="ttd-gap"></div>
-          <div class="bold underline">${escapeHtml(tandaTangan.kepala_sekolah)}</div>
-        </td>
-        <td style="width: 33.33%;">
-          <div>${escapeHtml(tandaTangan.titimangsa)}</div>
-          <div>Wali Kelas</div>
-          <div class="ttd-gap"></div>
-          <div class="bold underline">${escapeHtml(tandaTangan.wali_kelas)}</div>
-        </td>
+        <td style="width: 33.33%;">&nbsp;</td>
+        <td style="width: 33.33%;">&nbsp;</td>
+        <td style="width: 33.33%;">${escapeHtml(tandaTangan.titimangsa)}</td>
+      </tr>
+      <tr>
+        <td>Mengetahui,</td>
+        <td>Mengetahui,</td>
+        <td>&nbsp;</td>
+      </tr>
+      <tr>
+        <td>Orang Tua,</td>
+        <td>Kepala Sekolah</td>
+        <td>Wali Kelas</td>
+      </tr>
+      <tr>
+        <td class="ttd-gap-cell"></td>
+        <td class="ttd-gap-cell"></td>
+        <td class="ttd-gap-cell"></td>
+      </tr>
+      <tr>
+        <td class="bold">( ........................................ )</td>
+        <td class="bold underline">${escapeHtml(tandaTangan.kepala_sekolah)}</td>
+        <td class="bold underline">${escapeHtml(tandaTangan.wali_kelas)}</td>
       </tr>
     </table>
   `;
@@ -171,6 +190,7 @@ const buildRaportHtmlDocument = (docs) => {
       const { tipe_ujian, header, body, tanda_tangan, footer } = doc;
       const isLastDoc = docIdx === docs.length - 1;
       const isPSTS = tipe_ujian === 'PSTS';
+      const rankingDisplay = formatRankingDisplay(body.ranking);
 
       // Urutkan & rapikan nomor urut mapel 1..N agar selalu konsisten
       const orderedMapel = [...(body.nilai_mapel || [])]
@@ -298,7 +318,7 @@ const buildRaportHtmlDocument = (docs) => {
                   <div class="rank-avg-row">
                     <div class="box-card" style="width: 42%;">
                       <div class="box-head">Ranking</div>
-                      <div class="box-val">${body.ranking !== '-' && body.ranking !== undefined ? escapeHtml(body.ranking) : '&nbsp;'}</div>
+                      <div class="box-val">${escapeHtml(rankingDisplay)}</div>
                     </div>
                     <div class="box-card" style="width: 58%;">
                       <div class="box-head">Rata-rata</div>
@@ -327,23 +347,33 @@ const buildRaportHtmlDocument = (docs) => {
 
       // ======================================================================
       // VARIAN 2: PSAS, PSAT, & PSAJ (MAKSIMAL 2 HALAMAN F4)
-      // Judul LAPORAN HASIL BELAJAR berada paling atas di Halaman 1 & Halaman 2
+      // Pembagian baris mapel proporsional agar Halaman 1 terisi penuh &
+      // Halaman 2 tidak memotong blok tanda tangan di bagian bawah
       // ======================================================================
-      const estimateRowHeightPx = (m) => {
+      const estimateRowHeightPx = (m, isCompact = false) => {
         const text = String(m.capaian_kompetensi || '-');
-        const charsPerLine = 68;
+        const charsPerLine = isCompact ? 86 : 82;
+        const lineHeightPx = isCompact ? 12.6 : 13.5;
+        const verticalPadPx = isCompact ? 7 : 9;
         const lines = Math.max(2, Math.ceil(text.length / charsPerLine));
-        return lines * 14.2 + 11;
+        return lines * lineHeightPx + verticalPadPx;
       };
 
-      const page1MapelCapacityPx = 810;
-      const bottomBlocksHeightPx = body.blok_keputusan?.tampil ? 470 : 445;
+      // Tinggi bersih kertas F4 (330.1mm = 1247.6px) dikurangi padding atas/bawah, header identitas, thead, dan footer
+      const page1MapelCapacityPx = 945;
+      const ekskulCount = Array.isArray(body.ekskul) ? body.ekskul.length : 6;
+      const prestasiCount = Array.isArray(body.prestasi) && body.prestasi.length > 0 ? body.prestasi.length : 1;
+      const bottomBlocksHeightPx =
+        275 +
+        ekskulCount * 19 +
+        prestasiCount * 19 +
+        (body.blok_keputusan?.tampil ? 22 : 0);
 
       let cumulativePx = 0;
       let splitIndex = orderedMapel.length;
 
       for (let i = 0; i < orderedMapel.length; i++) {
-        const rowPx = estimateRowHeightPx(orderedMapel[i]);
+        const rowPx = estimateRowHeightPx(orderedMapel[i], false);
         if (cumulativePx + rowPx > page1MapelCapacityPx && i >= 1) {
           splitIndex = i;
           break;
@@ -356,13 +386,14 @@ const buildRaportHtmlDocument = (docs) => {
         cumulativePx + bottomBlocksHeightPx <= page1MapelCapacityPx;
 
       if (!fitsAllInSinglePage && splitIndex === orderedMapel.length && orderedMapel.length > 2) {
-        splitIndex = Math.max(1, orderedMapel.length - 2);
+        splitIndex = Math.max(1, orderedMapel.length - 3);
       }
 
       const page1Mapel = orderedMapel.slice(0, splitIndex);
       const page2Mapel = orderedMapel.slice(splitIndex);
 
-      const page2Compact = page2Mapel.length >= 4;
+      const page2MapelHeightPx = page2Mapel.reduce((acc, m) => acc + estimateRowHeightPx(m, true), 0);
+      const page2Compact = page2Mapel.length >= 5 || page2MapelHeightPx + bottomBlocksHeightPx > 960;
 
       const renderSemMapelRows = (items) =>
         items
@@ -504,7 +535,7 @@ const buildRaportHtmlDocument = (docs) => {
             <div class="rank-avg-row">
               <div class="box-card" style="width: 42%;">
                 <div class="box-head">Ranking</div>
-                <div class="box-val">${body.ranking !== '-' && body.ranking !== undefined ? escapeHtml(body.ranking) : '&nbsp;'}</div>
+                <div class="box-val">${escapeHtml(rankingDisplay)}</div>
               </div>
               <div class="box-card" style="width: 58%;">
                 <div class="box-head">Rata-rata</div>
@@ -672,7 +703,7 @@ const buildRaportHtmlDocument = (docs) => {
           max-height: 330.1mm;
           background: #ffffff;
           margin: 0 auto 18px auto;
-          padding: 8mm 11mm 7mm 11mm;
+          padding: 7.5mm 11mm 6.5mm 11mm;
           box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
           display: flex;
           flex-direction: column;
@@ -712,7 +743,7 @@ const buildRaportHtmlDocument = (docs) => {
 
         /* JUDUL + IDENTITAS SISWA + KKTP (BERULANG DI HALAMAN 1 & 2) */
         .identity-wrap {
-          margin-bottom: 6px;
+          margin-bottom: 5px;
         }
         .exam-heading {
           text-align: center;
@@ -723,26 +754,26 @@ const buildRaportHtmlDocument = (docs) => {
           letter-spacing: 0.3px;
         }
         .exam-heading.at-top {
-          margin: 0 0 8px 0;
+          margin: 0 0 7px 0;
         }
         .identity-wrap.compact .exam-heading {
           font-size: 10.5pt;
-          margin: 5px 0 4px 0;
+          margin: 4px 0 4px 0;
         }
         .identity-wrap.compact .exam-heading.at-top {
-          margin: 0 0 6px 0;
+          margin: 0 0 5px 0;
         }
 
         .id-table {
           width: 100%;
           border-collapse: collapse;
           font-size: 9.5pt;
-          line-height: 1.24;
-          margin-bottom: 6px;
+          line-height: 1.22;
+          margin-bottom: 5px;
         }
         .identity-wrap.compact .id-table {
           font-size: 9pt;
-          line-height: 1.18;
+          line-height: 1.16;
           margin-bottom: 4px;
         }
         .id-table td {
@@ -798,60 +829,70 @@ const buildRaportHtmlDocument = (docs) => {
           font-size: 9pt;
         }
         .sem-mapel-table th {
-          padding: 5px 6px;
+          padding: 4.5px 6px;
         }
         .sem-mapel-table td {
-          padding: 4.5px 6px;
+          padding: 4px 6px;
           vertical-align: middle;
         }
         .sem-mapel-table td.mapel-name {
-          line-height: 1.24;
+          line-height: 1.22;
         }
         .sem-mapel-table td.desc-cell {
           font-size: 8.3pt;
-          line-height: 1.24;
+          line-height: 1.22;
           vertical-align: top;
           text-align: justify;
         }
         .sem-sub-table {
-          font-size: 8.6pt;
-          margin-bottom: 7px;
+          font-size: 8.5pt;
+          margin-bottom: 6px;
         }
         .sem-sub-table th {
-          padding: 3.5px 5px;
+          padding: 3px 5px;
         }
         .sem-sub-table td {
-          padding: 2.6px 5px;
+          padding: 2.4px 5px;
         }
 
-        /* PENYESUAIAN PADAT JIKA HALAMAN 2 MEMUAT >= 4 MAPEL */
+        /* PENYESUAIAN PADAT JIKA HALAMAN 2 MEMUAT >= 5 MAPEL */
+        .p2-compact .sem-mapel-table th {
+          padding: 3.5px 5px;
+        }
         .p2-compact .sem-mapel-table td {
-          padding: 3.2px 5px;
+          padding: 2.8px 5px;
         }
         .p2-compact .sem-mapel-table td.desc-cell {
-          font-size: 8pt;
-          line-height: 1.18;
+          font-size: 7.9pt;
+          line-height: 1.15;
         }
         .p2-compact .sem-sub-table {
-          font-size: 8.3pt;
-          margin-bottom: 5px;
+          font-size: 8.2pt;
+          margin-bottom: 4.5px;
+        }
+        .p2-compact .sem-sub-table th {
+          padding: 2.5px 5px;
         }
         .p2-compact .sem-sub-table td {
-          padding: 2px 5px;
+          padding: 1.9px 5px;
         }
 
         /* BLOK BAWAH (ABSENSI, RANKING, RATA-RATA, CATATAN / KEPUTUSAN) */
         .psts-bottom-grid {
           display: flex;
           gap: 10px;
-          margin-bottom: 7px;
-          font-size: 8.6pt;
+          margin-bottom: 6px;
+          font-size: 8.5pt;
+        }
+        .p2-compact .psts-bottom-grid {
+          margin-bottom: 4.5px;
+          font-size: 8.2pt;
         }
         .psts-left-col {
           width: 41%;
           display: flex;
           flex-direction: column;
-          gap: 6px;
+          gap: 5px;
         }
         .psts-right-col {
           width: 59%;
@@ -860,10 +901,10 @@ const buildRaportHtmlDocument = (docs) => {
           margin-bottom: 0;
         }
         .compact-mb th {
-          padding: 2.5px 5px;
+          padding: 2.2px 5px;
         }
         .compact-mb td {
-          padding: 2.2px 6px;
+          padding: 2px 6px;
         }
         .rank-avg-row {
           display: flex;
@@ -882,13 +923,17 @@ const buildRaportHtmlDocument = (docs) => {
           border-bottom: 1px solid #000000;
           text-align: center;
           font-weight: 700;
-          padding: 2.5px 5px;
+          padding: 2.2px 5px;
         }
         .box-val {
           text-align: center;
           font-weight: 700;
-          font-size: 10.5pt;
-          padding: 5px 4px;
+          font-size: 10.2pt;
+          padding: 4px 4px;
+        }
+        .p2-compact .box-val {
+          font-size: 9.8pt;
+          padding: 3px 4px;
         }
         .catatan-body {
           flex: 1;
@@ -898,50 +943,55 @@ const buildRaportHtmlDocument = (docs) => {
           text-align: center;
           font-style: italic;
           padding: 6px 8px;
-          line-height: 1.25;
+          line-height: 1.24;
         }
         .catatan-sem-body {
           text-align: center;
           font-style: italic;
-          padding: 6px 8px;
-          min-height: 30px;
-          line-height: 1.25;
+          padding: 5px 8px;
+          min-height: 26px;
+          line-height: 1.22;
+        }
+        .p2-compact .catatan-sem-body {
+          padding: 4px 8px;
+          min-height: 22px;
         }
         .ortu-gap {
-          height: 34px;
+          height: 28px;
         }
         .p2-compact .ortu-gap {
-          height: 26px;
+          height: 22px;
         }
         .keputusan-box {
-          padding: 6px 8px;
+          padding: 5px 8px;
           justify-content: space-between;
-          line-height: 1.25;
+          line-height: 1.22;
         }
         .keputusan-opts {
-          margin-top: 5px;
+          margin-top: 4px;
           font-weight: 700;
-          font-size: 9pt;
-          line-height: 1.35;
+          font-size: 8.8pt;
+          line-height: 1.3;
         }
 
-        /* TANDA TANGAN 3 KOLOM */
+        /* TANDA TANGAN 3 KOLOM SEJAJAR PRESISI */
         .ttd-table {
           width: 100%;
           border-collapse: collapse;
           text-align: center;
-          font-size: 9pt;
-          margin-top: 6px;
-          line-height: 1.24;
+          font-size: 8.8pt;
+          margin-top: 4px;
+          line-height: 1.2;
         }
         .ttd-table td {
+          padding: 0 4px;
           vertical-align: top;
         }
-        .ttd-gap {
-          height: 42px;
+        .ttd-gap-cell {
+          height: 38px;
         }
-        .ttd-table.compact .ttd-gap {
-          height: 34px;
+        .ttd-table.compact .ttd-gap-cell {
+          height: 30px;
         }
 
         /* FOOTER UJUNG BAWAH TIAP HALAMAN */

@@ -39,7 +39,6 @@ export const downloadTemplateStaff = () => {
 };
 
 export const exportDataStaff = (dataStaff) => {
-  // Format data agar header tabel Excelnya rapi dan bahasanya enak dibaca
   const formattedData = dataStaff.map((item, index) => ({
     'No': index + 1,
     'NUPTK / ID Pegawai': item.nuptk || '-',
@@ -50,98 +49,139 @@ export const exportDataStaff = (dataStaff) => {
     'Terakhir Aktif': item.terakhir_aktif || 'Belum pernah aktif'
   }));
 
-  // Buat worksheet dan workbook
   const worksheet = XLSX.utils.json_to_sheet(formattedData);
   const workbook = XLSX.utils.book_new();
   
-  // Atur lebar kolom (opsional tapi bikin rapi)
   const wscols = [
-    { wch: 5 },  // No
-    { wch: 20 }, // NUPTK
-    { wch: 30 }, // Nama Lengkap
-    { wch: 20 }, // Username
-    { wch: 25 }, // Peran
-    { wch: 15 }, // Status
-    { wch: 20 }  // Terakhir Aktif
+    { wch: 5 },
+    { wch: 20 },
+    { wch: 30 },
+    { wch: 20 },
+    { wch: 25 },
+    { wch: 15 },
+    { wch: 20 }
   ];
   worksheet['!cols'] = wscols;
 
   XLSX.utils.book_append_sheet(workbook, worksheet, "Data Staf");
-  
-  // Download filenya
   XLSX.writeFile(workbook, `Data_Staf_${new Date().toISOString().slice(0, 10)}.xlsx`);
 };
 
-// 3. Fungsi Template Soal (Berdasarkan Mapel)
+// 3. Fungsi Template Soal (Mendukung PG, BS, MJ, dan ESSAY)
 export const downloadTemplateSoal = (namaMapel) => {
     const data = [
         { 
             'Mata Pelajaran': namaMapel, 
             'Tipe Soal': 'PG', 
-            'Teks Soal': 'Siapa penemu listrik?', 
+            'Teks Soal': 'Siapa penemu lampu pijar komersial?', 
             'Bobot': 2, 
             'Gambar Soal': '', 
-            'Opsi A': 'Tesla', 'Gambar Opsi A': '', 'Opsi B': 'Edison', 'Gambar Opsi B': '', 'Opsi C': 'Newton', 'Gambar Opsi C': '', 'Opsi D': 'Einstein', 'Gambar Opsi D': '', 
+            'Opsi A': 'Nikola Tesla', 'Gambar Opsi A': '', 
+            'Opsi B': 'Thomas Alva Edison', 'Gambar Opsi B': '', 
+            'Opsi C': 'Isaac Newton', 'Gambar Opsi C': '', 
+            'Opsi D': 'Albert Einstein', 'Gambar Opsi D': '',
+            'Opsi E': '', 'Gambar Opsi E': '',
             'Kunci Jawaban': 'B', 
-            'Kunci Menjodohkan': '' 
+            'Kunci Menjodohkan': '',
+            'Kata Kunci': '',
+            'Rubrik Penilaian': ''
         },
         { 
             'Mata Pelajaran': namaMapel, 
             'Tipe Soal': 'BS', 
-            'Teks Soal': 'Bumi itu bulat', 
+            'Teks Soal': 'Bumi berbentuk bulat pepat pada kedua kutubnya.', 
             'Bobot': 1, 
             'Gambar Soal': '', 
-            'Opsi A': 'Benar', 'Gambar Opsi A': '', 'Opsi B': 'Salah', 'Gambar Opsi B': '', 'Opsi C': '', 'Gambar Opsi C': '', 'Opsi D': '', 'Gambar Opsi D': '', 
+            'Opsi A': 'Benar', 'Gambar Opsi A': '', 
+            'Opsi B': 'Salah', 'Gambar Opsi B': '', 
+            'Opsi C': '', 'Gambar Opsi C': '', 
+            'Opsi D': '', 'Gambar Opsi D': '',
+            'Opsi E': '', 'Gambar Opsi E': '',
             'Kunci Jawaban': 'A', 
-            'Kunci Menjodohkan': '' 
+            'Kunci Menjodohkan': '',
+            'Kata Kunci': '',
+            'Rubrik Penilaian': ''
         },
         { 
             'Mata Pelajaran': namaMapel, 
             'Tipe Soal': 'MJ', 
-            'Teks Soal': 'Cocokkan hewan dengan jenisnya!', 
+            'Teks Soal': 'Cocokkan hewan dengan kelompok jenisnya!', 
             'Bobot': 4, 
             'Gambar Soal': '', 
-            'Opsi A': '', 'Gambar Opsi A': '', 'Opsi B': '', 'Gambar Opsi B': '', 'Opsi C': '', 'Gambar Opsi C': '', 'Opsi D': '', 'Gambar Opsi D': '', 
+            'Opsi A': '', 'Gambar Opsi A': '', 
+            'Opsi B': '', 'Gambar Opsi B': '', 
+            'Opsi C': '', 'Gambar Opsi C': '', 
+            'Opsi D': '', 'Gambar Opsi D': '',
+            'Opsi E': '', 'Gambar Opsi E': '',
             'Kunci Jawaban': '', 
-            'Kunci Menjodohkan': 'Sapi:Mamalia|Hiu:Ikan|Elang:Burung|Kucing:Mamalia' 
+            'Kunci Menjodohkan': 'Sapi:Mamalia|Hiu:Ikan|Elang:Burung|Kucing:Mamalia',
+            'Kata Kunci': '',
+            'Rubrik Penilaian': ''
+        },
+        { 
+            'Mata Pelajaran': namaMapel, 
+            'Tipe Soal': 'ESSAY', 
+            'Teks Soal': 'Sebutkan 3 faktor yang memengaruhi laju fotosintesis pada tumbuhan hijau!', 
+            'Bobot': 5, 
+            'Gambar Soal': '', 
+            'Opsi A': '', 'Gambar Opsi A': '', 
+            'Opsi B': '', 'Gambar Opsi B': '', 
+            'Opsi C': '', 'Gambar Opsi C': '', 
+            'Opsi D': '', 'Gambar Opsi D': '',
+            'Opsi E': '', 'Gambar Opsi E': '',
+            'Kunci Jawaban': 'Intensitas cahaya matahari, konsentrasi karbon dioksida (CO2), dan suhu lingkungan.', 
+            'Kunci Menjodohkan': '',
+            'Kata Kunci': 'cahaya, karbon dioksida, CO2, suhu, klorofil',
+            'Rubrik Penilaian': 'Skor 5 jika menyebut 3 faktor dengan tepat; Skor 3 jika 2 faktor; Skor 1 jika 1 faktor.'
         }
     ];
     const ws = XLSX.utils.json_to_sheet(data);
+    ws['!cols'] = [
+        { wch: 22 }, // Mata Pelajaran
+        { wch: 12 }, // Tipe Soal
+        { wch: 50 }, // Teks Soal
+        { wch: 8 },  // Bobot
+        { wch: 18 }, // Gambar Soal
+        { wch: 22 }, { wch: 16 }, // Opsi A
+        { wch: 22 }, { wch: 16 }, // Opsi B
+        { wch: 22 }, { wch: 16 }, // Opsi C
+        { wch: 22 }, { wch: 16 }, // Opsi D
+        { wch: 22 }, { wch: 16 }, // Opsi E
+        { wch: 42 }, // Kunci Jawaban
+        { wch: 35 }, // Kunci Menjodohkan
+        { wch: 28 }, // Kata Kunci
+        { wch: 40 }  // Rubrik Penilaian
+    ];
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Soal");
-    XLSX.writeFile(wb, `Template_Soal_${namaMapel.replace(/\s+/g, '_')}.xlsx`); 
+    XLSX.writeFile(wb, `Template_Soal_${String(namaMapel || 'Mapel').replace(/\s+/g, '_')}.xlsx`); 
 };
 
-
-// 🔥 FILTER & MAPPING PINTAR UNTUK EXPORT SOAL BACKUP
-
+// 4. Filter & Mapping Pintar untuk Export Soal Backup (Mendukung PG, BS, MJ, dan ESSAY)
 export const exportSoalKeExcel = (namaMapel, listSoal) => {
-    
-    // 1. Fungsi Helper untuk membersihkan tag HTML
     const cleanHtmlText = (htmlString) => {
         if (!htmlString) return '';
         try {
             const parser = new DOMParser();
             const doc = parser.parseFromString(htmlString, 'text/html');
             return (doc.body.textContent || "").trim();
-        } catch (e) {
-            return htmlString.replace(/<\/?[^>]+(>|$)/g, "").replace(/&nbsp;/g, " ").trim();
+        } catch {
+            return String(htmlString).replace(/<\/?[^>]+(>|$)/g, "").replace(/&nbsp;/g, " ").trim();
         }
     };
 
-    // 2. Mapping data sesuai respon Array dari Backend
     const data = listSoal.map(q => {
         const tipe = String(q.tipe_soal || 'PG').toUpperCase();
         
-        // Siapkan variabel kosong
-        let opsiA = '', opsiB = '', opsiC = '', opsiD = '';
-        let imgA = '', imgB = '', imgC = '', imgD = '';
+        let opsiA = '', opsiB = '', opsiC = '', opsiD = '', opsiE = '';
+        let imgA = '', imgB = '', imgC = '', imgD = '', imgE = '';
         let kunciJawaban = '';
         let kunciMJ = '';
+        let kataKunci = '';
+        let rubrikPenilaian = '';
 
-        // 🔥 LOGIKA UNTUK PG & BS (Mengekstrak dari array q.options)
         if ((tipe === 'PG' || tipe === 'BS') && Array.isArray(q.options)) {
-            const abjad = ['A', 'B', 'C', 'D'];
+            const abjad = ['A', 'B', 'C', 'D', 'E'];
             
             q.options.forEach((opt, index) => {
                 const teksBersih = cleanHtmlText(opt.teks_opsi);
@@ -151,21 +191,26 @@ export const exportSoalKeExcel = (namaMapel, listSoal) => {
                 else if (index === 1) { opsiB = teksBersih; imgB = gambarOpsi; }
                 else if (index === 2) { opsiC = teksBersih; imgC = gambarOpsi; }
                 else if (index === 3) { opsiD = teksBersih; imgD = gambarOpsi; }
+                else if (index === 4) { opsiE = teksBersih; imgE = gambarOpsi; }
                 
-                // Cari Kunci Jawaban (Mencari opsi yang is_correct nya 1)
                 if (opt.is_correct === 1 || opt.is_correct === true || String(opt.is_correct) === '1') {
-                    kunciJawaban = abjad[index]; // Akan menghasilkan A, B, C, atau D
+                    kunciJawaban = abjad[index] || '';
                 }
             });
         }
 
-        // 🔥 LOGIKA UNTUK MJ (Mengekstrak dari array q.matchings)
         if (tipe === 'MJ' && Array.isArray(q.matchings)) {
             kunciMJ = q.matchings.map(m => {
                 const kiri = cleanHtmlText(m.kunci_kiri);
                 const kanan = cleanHtmlText(m.kunci_kanan);
                 return `${kiri}:${kanan}`;
             }).join('|');
+        }
+
+        if (tipe === 'ESSAY') {
+            kunciJawaban = cleanHtmlText(q.essay?.kunci_jawaban || q.kunci_jawaban || '');
+            kataKunci = String(q.essay?.kata_kunci || q.kata_kunci || '').trim();
+            rubrikPenilaian = String(q.essay?.rubrik_penilaian || q.rubrik_penilaian || '').trim();
         }
 
         return {
@@ -181,17 +226,20 @@ export const exportSoalKeExcel = (namaMapel, listSoal) => {
             'Opsi C': opsiC, 
             'Gambar Opsi C': imgC, 
             'Opsi D': opsiD, 
-            'Gambar Opsi D': imgD, 
+            'Gambar Opsi D': imgD,
+            'Opsi E': opsiE,
+            'Gambar Opsi E': imgE,
             'Kunci Jawaban': kunciJawaban, 
-            'Kunci Menjodohkan': kunciMJ
+            'Kunci Menjodohkan': kunciMJ,
+            'Kata Kunci': kataKunci,
+            'Rubrik Penilaian': rubrikPenilaian
         };
     });
 
-    // 3. Proses generate berkas Excel
     const ws = XLSX.utils.json_to_sheet(data);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, "Template_Soal"); 
     
-    const cleanMapelName = String(namaMapel).replace(/\s+/g, '_');
+    const cleanMapelName = String(namaMapel || 'Ujian').replace(/\s+/g, '_');
     XLSX.writeFile(wb, `Backup_Soal_${cleanMapelName}.xlsx`);
 };

@@ -169,7 +169,7 @@ const getClassRaportSubjects = async (class_id, academic_year_id, rawTipeUjian) 
         }
     });
 
-    // Sertakan mapel yang sudah punya nilai tersimpan di student_grades kelas ini (jika ada)
+    // Sertakan mapel yang sudah punya nilai raport valid pada siswa aktif kelas ini
     const [gradeSubs] = await db.query(`
         SELECT DISTINCT 
             sub.id AS subject_id,
@@ -177,10 +177,11 @@ const getClassRaportSubjects = async (class_id, academic_year_id, rawTipeUjian) 
             sub.nama_alias,
             COALESCE(sub.urutan_raport, 999) AS urutan_raport
         FROM student_grades g
+        JOIN users_siswa s ON g.siswa_id = s.id AND s.class_id = ? AND s.status = 'Aktif'
         JOIN subjects sub ON g.subject_id = sub.id
-        WHERE g.class_id = ?
-          AND g.academic_year_id = ?
+        WHERE g.academic_year_id = ?
           AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
+          AND g.nilai_raport IS NOT NULL
     `, [class_id, academic_year_id, baseTipe, baseTipe]);
 
     gradeSubs.forEach(gs => {
@@ -268,7 +269,7 @@ const getCetakRaport = async (req, res) => {
             };
 
         // 5. Ambil Daftar Mapel Ujian Kelas & Nilai Siswa
-        const { subjects, classExamIds } = await getClassRaportSubjects(class_id, academic_year_id, rawTipeUjian);
+        const { subjects } = await getClassRaportSubjects(class_id, academic_year_id, rawTipeUjian);
 
         const [grades] = await db.query(`
             SELECT 
@@ -287,21 +288,25 @@ const getCetakRaport = async (req, res) => {
         const gradeMap = {};
         grades.forEach(g => { gradeMap[String(g.subject_id)] = g; });
 
-        // Fallback skor asli CBT dari student_exams jika nilai_ujian di student_grades kosong
+        // Fallback skor asli CBT dari student_exams (mencakup ujian dari kelas asal siswa pindahan)
         const liveCbtMap = {};
-        if (classExamIds.length > 0) {
-            const [cbtRows] = await db.query(`
-                SELECT e.subject_id, ROUND(AVG(se.nilai_akhir), 2) AS nilai_cbt
-                FROM student_exams se
-                JOIN exams e ON se.exam_id = e.id
-                WHERE se.exam_id IN (?)
-                  AND se.siswa_id = ?
-                  AND se.status = 'Selesai'
-                  AND se.nilai_akhir IS NOT NULL
-                GROUP BY e.subject_id
-            `, [classExamIds, siswa_id]);
-            cbtRows.forEach(r => { liveCbtMap[String(r.subject_id)] = Number(r.nilai_cbt); });
-        }
+        const [cbtRows] = await db.query(`
+            SELECT e.subject_id, ROUND(AVG(se.nilai_akhir), 2) AS nilai_cbt
+            FROM student_exams se
+            JOIN exams e ON se.exam_id = e.id
+            JOIN exam_types et ON e.exam_type_id = et.id
+            WHERE se.siswa_id = ?
+              AND e.academic_year_id = ?
+              AND (
+                UPPER(et.kode_ujian) = ?
+                OR UPPER(et.nama_ujian) LIKE CONCAT('%', ?, '%')
+                OR UPPER(et.nama_ujian) = UPPER(?)
+              )
+              AND se.status = 'Selesai'
+              AND se.nilai_akhir IS NOT NULL
+            GROUP BY e.subject_id
+        `, [siswa_id, academic_year_id, baseTipe, baseTipe, rawTipeUjian]);
+        cbtRows.forEach(r => { liveCbtMap[String(r.subject_id)] = Number(r.nilai_cbt); });
 
         let totalNilai = 0;
         let countMapelTerisi = 0;
@@ -340,14 +345,17 @@ const getCetakRaport = async (req, res) => {
             ? (totalNilai / countMapelTerisi).toFixed(2).replace('.', ',')
             : '0,00';
 
-        // 5b. Hitung Ranking Sekelas
+        // 5b. Hitung Ranking Sekelas berbasis siswa aktif di kelas saat ini
         const [semuaNilaiKelas] = await db.query(`
-            SELECT siswa_id, SUM(nilai_raport) as total_nilai 
-            FROM student_grades 
-            WHERE class_id = ?
-              AND academic_year_id = ?
-              AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
-            GROUP BY siswa_id 
+            SELECT g.siswa_id, SUM(g.nilai_raport) AS total_nilai 
+            FROM student_grades g
+            JOIN users_siswa s ON g.siswa_id = s.id
+            WHERE s.class_id = ?
+              AND s.status = 'Aktif'
+              AND g.academic_year_id = ?
+              AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
+              AND g.nilai_raport IS NOT NULL
+            GROUP BY g.siswa_id 
             ORDER BY total_nilai DESC
         `, [class_id, academic_year_id, baseTipe, baseTipe]);
 
@@ -561,19 +569,21 @@ const cekKelengkapanNilai = async (req, res) => {
         const countByStudent = {};
         if (totalMapel > 0 && rekapSiswa.length > 0) {
             const descCondition = requiresDeskripsi
-                ? `AND deskripsi_pengetahuan IS NOT NULL AND TRIM(deskripsi_pengetahuan) != '' AND TRIM(deskripsi_pengetahuan) != '-'`
+                ? `AND g.deskripsi_pengetahuan IS NOT NULL AND TRIM(g.deskripsi_pengetahuan) != '' AND TRIM(g.deskripsi_pengetahuan) != '-'`
                 : '';
 
             const [gradeRows] = await db.query(`
-                SELECT siswa_id, COUNT(DISTINCT subject_id) AS mapel_terisi
-                FROM student_grades
-                WHERE class_id = ?
-                  AND academic_year_id = ?
-                  AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
-                  AND subject_id IN (?)
-                  AND nilai_raport IS NOT NULL
+                SELECT g.siswa_id, COUNT(DISTINCT g.subject_id) AS mapel_terisi
+                FROM student_grades g
+                JOIN users_siswa s ON g.siswa_id = s.id
+                WHERE s.class_id = ?
+                  AND s.status = 'Aktif'
+                  AND g.academic_year_id = ?
+                  AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
+                  AND g.subject_id IN (?)
+                  AND g.nilai_raport IS NOT NULL
                   ${descCondition}
-                GROUP BY siswa_id
+                GROUP BY g.siswa_id
             `, [class_id, academic_year_id, baseTipe, baseTipe, subjectIds]);
 
             gradeRows.forEach(r => { countByStudent[r.siswa_id] = Number(r.mapel_terisi); });
@@ -639,6 +649,24 @@ const getCetakRaportSekelas = async (req, res) => {
     }
 };
 
+// Helper internal: Ambil daftar class_id binaan jika user adalah guru
+const getTeacherHomeroomClassIds = async (userRole, userId, academic_year_id) => {
+    if (userRole === 'admin' || userRole === 'kepala_sekolah') {
+        return { isFullAccess: true, classIds: null };
+    }
+    if (userRole === 'guru' && userId) {
+        const [rows] = await db.query(
+            'SELECT class_id FROM homeroom_teachers WHERE teacher_id = ? AND academic_year_id = ?',
+            [userId, academic_year_id]
+        );
+        return {
+            isFullAccess: false,
+            classIds: new Set(rows.map(r => String(r.class_id)))
+        };
+    }
+    return { isFullAccess: false, classIds: new Set() };
+};
+
 // ==========================================
 // 4. MONITORING PROGRES RAPORT (NILAI + DESKRIPSI + KEWALIAN LENGKAP)
 // ==========================================
@@ -646,12 +674,23 @@ const getMonitoringProgres = async (req, res) => {
     const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
     const baseTipe = normalizeBaseExamType(rawTipeUjian);
     const requiresDeskripsi = baseTipe !== 'PSTS';
+    const userRole = req.user?.role;
+    const userId = req.user?.id;
 
     try {
         await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
 
-        const [classes] = await db.query(`
+        // Cek hak akses: hanya Admin, Kepala Sekolah, dan Wali Kelas pada TA aktif
+        const accessInfo = await getTeacherHomeroomClassIds(userRole, userId, academic_year_id);
+        if (!accessInfo.isFullAccess && accessInfo.classIds.size === 0) {
+            return res.status(403).json({
+                success: false,
+                message: 'Akses ditolak. Halaman ini hanya dapat diakses oleh Admin, Kepala Sekolah, dan Wali Kelas.'
+            });
+        }
+
+        const [allClasses] = await db.query(`
             SELECT c.id, c.nama_kelas, c.tingkat,
                    (SELECT COUNT(*) FROM users_siswa s WHERE s.class_id = c.id AND s.status = 'Aktif') AS total_siswa,
                    u.nama_lengkap AS nama_wali
@@ -663,17 +702,21 @@ const getMonitoringProgres = async (req, res) => {
             ORDER BY c.nama_kelas ASC
         `, [academic_year_id]);
 
-        // Ambil baris nilai terisi + cek validitas deskripsi capaian kompetensi
+        // Jika Wali Kelas, filter hanya kelas yang diampunya
+        const classes = accessInfo.isFullAccess
+            ? allClasses
+            : allClasses.filter(c => accessInfo.classIds.has(String(c.id)));
+
+        // Ambil baris nilai terisi berdasarkan kelas aktif siswa saat ini (s.class_id)
         const [gradeRows] = await db.query(`
-            SELECT g.class_id, g.subject_id, g.siswa_id, g.nilai_raport, g.deskripsi_pengetahuan
+            SELECT s.class_id, g.subject_id, g.siswa_id, g.nilai_raport, g.deskripsi_pengetahuan
             FROM student_grades g
-            JOIN users_siswa s ON g.siswa_id = s.id AND s.status = 'Aktif' AND s.class_id = g.class_id
+            JOIN users_siswa s ON g.siswa_id = s.id AND s.status = 'Aktif'
             WHERE g.academic_year_id = ?
               AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
               AND g.nilai_raport IS NOT NULL
         `, [academic_year_id, baseTipe, baseTipe]);
 
-        // Set per class_id_subject_id untuk menghitung siswa yang lengkap (nilai + deskripsi jika non-PSTS)
         const completeStudentsMap = {};
         const nilaiOnlyStudentsMap = {};
         const descStudentsMap = {};
@@ -743,10 +786,9 @@ const getMonitoringProgres = async (req, res) => {
         const rekapPerKelas = [];
         for (const cls of classes) {
             const totalSiswa = Number(cls.total_siswa) || 0;
-            if (totalSiswa === 0) continue; // Abaikan kelas tanpa siswa aktif
+            if (totalSiswa === 0) continue;
 
             const { subjects: classSubjects } = await getClassRaportSubjects(cls.id, academic_year_id, rawTipeUjian);
-            // Hanya tampilkan kelas yang benar-benar melaksanakan ujian / punya mapel raport pada periode ini
             if (classSubjects.length === 0) continue;
 
             let mapelSelesaiDiKelas = 0;
@@ -809,6 +851,7 @@ const getMonitoringProgres = async (req, res) => {
 
         res.json({
             success: true,
+            is_full_access: accessInfo.isFullAccess,
             tipe_ujian: baseTipe,
             nama_ujian_lengkap: rawTipeUjian,
             requires_deskripsi: requiresDeskripsi,
@@ -835,10 +878,21 @@ const getMonitoringDetailKelas = async (req, res) => {
     const rawTipeUjian = String(req.query.tipe_ujian || 'PSAS').trim();
     const baseTipe = normalizeBaseExamType(rawTipeUjian);
     const requiresDeskripsi = baseTipe !== 'PSTS';
+    const userRole = req.user?.role;
+    const userId = req.user?.id;
 
     try {
         await ensureHomeroomColumns();
         const academic_year_id = await resolveAcademicYearId(req.query.academic_year_id);
+
+        // Validasi hak akses kelas untuk guru/wali kelas
+        const accessInfo = await getTeacherHomeroomClassIds(userRole, userId, academic_year_id);
+        if (!accessInfo.isFullAccess && !accessInfo.classIds.has(String(class_id))) {
+            return res.status(403).json({
+                success: false,
+                message: 'Akses ditolak. Anda hanya dapat melihat progres kelas yang Anda ampu sebagai Wali Kelas.'
+            });
+        }
 
         // 1. Info Kelas & Wali Kelas
         const [clsRows] = await db.query(`
@@ -864,14 +918,17 @@ const getMonitoringDetailKelas = async (req, res) => {
         const totalSiswa = students.length;
         const activeStudentIds = new Set(students.map(s => String(s.id)));
 
-        // 3. Daftar Mapel Ujian Kelas & Guru Pengampu
+        // 3. Daftar Mapel Ujian Kelas, Guru Pengampu & Hak Akses Input Nilai User
         const { subjects, classExamIds } = await getClassRaportSubjects(class_id, academic_year_id, rawTipeUjian);
         const teacherBySubject = {};
+        const editableSubjectsByUser = new Set();
 
         if (classExamIds.length > 0) {
             const [examTeachers] = await db.query(`
                 SELECT 
                     e.subject_id,
+                    e.guru_id AS main_teacher_id,
+                    ext.teacher_id AS ext_teacher_id,
                     ext.class_id AS assigned_class_id,
                     st_ext.nama_lengkap AS guru_ext,
                     st_main.nama_lengkap AS guru_main
@@ -885,6 +942,15 @@ const getMonitoringDetailKelas = async (req, res) => {
             examTeachers.forEach(row => {
                 const key = String(row.subject_id);
                 if (!teacherBySubject[key]) teacherBySubject[key] = { specific: new Set(), general: new Set() };
+
+                // Cek apakah user login adalah pengampu mapel di kelas ini
+                if (
+                    String(row.main_teacher_id) === String(userId) ||
+                    String(row.ext_teacher_id) === String(userId)
+                ) {
+                    editableSubjectsByUser.add(key);
+                }
+
                 if (row.guru_ext) {
                     if (String(row.assigned_class_id) === String(class_id)) {
                         teacherBySubject[key].specific.add(row.guru_ext);
@@ -899,12 +965,14 @@ const getMonitoringDetailKelas = async (req, res) => {
 
         // 4. Data Nilai & Deskripsi Terisi per Mapel & per Siswa
         const [gradeRows] = await db.query(`
-            SELECT siswa_id, subject_id, nilai_raport, deskripsi_pengetahuan
-            FROM student_grades
-            WHERE class_id = ?
-              AND academic_year_id = ?
-              AND (UPPER(tipe_ujian) = ? OR UPPER(tipe_ujian) LIKE CONCAT('%', ?, '%'))
-              AND nilai_raport IS NOT NULL
+            SELECT g.siswa_id, g.subject_id, g.nilai_raport, g.deskripsi_pengetahuan
+            FROM student_grades g
+            JOIN users_siswa s ON g.siswa_id = s.id
+            WHERE s.class_id = ?
+              AND s.status = 'Aktif'
+              AND g.academic_year_id = ?
+              AND (UPPER(g.tipe_ujian) = ? OR UPPER(g.tipe_ujian) LIKE CONCAT('%', ?, '%'))
+              AND g.nilai_raport IS NOT NULL
         `, [class_id, academic_year_id, baseTipe, baseTipe]);
 
         const nilaiSetBySubject = {};
@@ -945,6 +1013,8 @@ const getMonitoringDetailKelas = async (req, res) => {
             }
         });
 
+        const isWaliOfThisClass = !accessInfo.isFullAccess && accessInfo.classIds.has(String(class_id));
+
         const detailMapel = subjects.map((sub, idx) => {
             const sKey = String(sub.subject_id);
             const nilaiTerisi = nilaiSetBySubject[sKey]?.size || 0;
@@ -968,6 +1038,12 @@ const getMonitoringDetailKelas = async (req, res) => {
                 }
             }
 
+            // Sinkron dengan nilaiController.js: Admin/Kepsek, Guru Pengampu mapel ini, atau Wali Kelas saat PSTS
+            const canInputNilai =
+                accessInfo.isFullAccess ||
+                editableSubjectsByUser.has(sKey) ||
+                (baseTipe === 'PSTS' && isWaliOfThisClass);
+
             return {
                 no: idx + 1,
                 subject_id: sub.subject_id,
@@ -980,7 +1056,8 @@ const getMonitoringDetailKelas = async (req, res) => {
                 total_siswa: totalSiswa,
                 persentase: totalSiswa > 0 ? Math.min(100, Math.round((lengkapTerisi / totalSiswa) * 100)) : 0,
                 status: isMapelLengkap ? 'Lengkap' : 'Belum Lengkap',
-                status_detail: statusLabel
+                status_detail: statusLabel,
+                can_input_nilai: canInputNilai
             };
         });
 
@@ -996,7 +1073,8 @@ const getMonitoringDetailKelas = async (req, res) => {
                       AND se.predikat IN ('A', 'B', 'C')
                 ) AS jumlah_ekskul
             FROM homeroom_records h
-            WHERE h.class_id = ? AND h.academic_year_id = ?
+            JOIN users_siswa s ON h.siswa_id = s.id
+            WHERE s.class_id = ? AND s.status = 'Aktif' AND h.academic_year_id = ?
         `, [class_id, academic_year_id]);
 
         const hrByStudent = {};

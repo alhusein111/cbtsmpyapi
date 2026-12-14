@@ -3,7 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import {
   BarChart3, CheckCircle2, Clock, AlertCircle,
   RefreshCw, School, BookOpen, Calendar, ClipboardCheck,
-  Search, Eye, X, Loader2, UserCheck, Sparkles, Copy, Check
+  Search, Eye, X, Loader2, UserCheck, Sparkles, Copy, Check,
+  Edit3, Lock, ShieldAlert
 } from 'lucide-react';
 import api from '../../api/axiosConfig';
 import { notifySuccess, notifyError, notifyWarning } from '../../utils/alertHelper';
@@ -31,18 +32,20 @@ const MonitoringRaport = () => {
   // State Data Utama Monitoring
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
+  const [accessDenied, setAccessDenied] = useState(false);
 
   // State Filter & Pencarian Tabel Kelas
   const [searchKelas, setSearchKelas] = useState('');
   const [filterTingkat, setFilterTingkat] = useState('ALL'); // ALL | 7 | 8 | 9
   const [filterStatusKelas, setFilterStatusKelas] = useState('ALL'); // ALL | LENGKAP | BELUM
+  const [copiedWaliWa, setCopiedWaliWa] = useState(false);
 
   // State Filter & Pencarian Antrean Mapel Belum Selesai
   const [searchAntrean, setSearchAntrean] = useState('');
   const [filterKelasAntrean, setFilterKelasAntrean] = useState('ALL');
   const [copiedWa, setCopiedWa] = useState(false);
 
-  // State Modal Popup Detail Kelas (identik dengan AdminDashboard.jsx)
+  // State Modal Popup Detail Kelas
   const [selectedClassCard, setSelectedClassCard] = useState(null);
   const [classDetailData, setClassDetailData] = useState(null);
   const [loadingClassDetail, setLoadingClassDetail] = useState(false);
@@ -94,6 +97,7 @@ const MonitoringRaport = () => {
   const fetchMonitoring = async (showToast = false) => {
     if (!academicYearId) return;
     setLoading(true);
+    setAccessDenied(false);
     try {
       const res = await api.get('/api/raport/monitoring', {
         params: {
@@ -108,7 +112,12 @@ const MonitoringRaport = () => {
         }
       }
     } catch (err) {
-      notifyError('Gagal memuat data monitoring progres raport: ' + (err.response?.data?.message || err.message));
+      if (err.response?.status === 403) {
+        setAccessDenied(true);
+        notifyError(err.response?.data?.message || 'Akses ditolak. Halaman ini khusus Admin, Kepala Sekolah, dan Wali Kelas.');
+      } else {
+        notifyError('Gagal memuat data monitoring progres raport: ' + (err.response?.data?.message || err.message));
+      }
     } finally {
       setLoading(false);
     }
@@ -145,6 +154,14 @@ const MonitoringRaport = () => {
     setClassDetailData(null);
   };
 
+  // Navigasi langsung ke halaman Input & Katrol Nilai sesuai kelas & mapel terpilih
+  const handleGoToInputNilai = (classId, subjectId) => {
+    handleCloseClassDetail();
+    navigate(`/raport/input-nilai?class_id=${classId}&subject_id=${subjectId}`);
+  };
+
+  const isFullAccess = data?.is_full_access !== false;
+
   // Pastikan hanya kelas aktif ujian (punya siswa aktif & jadwal mapel ujian) yang diproses
   const activeExamClasses = useMemo(() => {
     if (!data?.rekap_kelas) return [];
@@ -180,6 +197,13 @@ const MonitoringRaport = () => {
     });
   }, [activeExamClasses, filterTingkat, filterStatusKelas, searchKelas]);
 
+  // Daftar kelas yang data kewaliannya belum 100% lengkap (mengikuti filter tabel kelas)
+  const incompleteWaliClasses = useMemo(() => {
+    return filteredKelasList.filter(
+      (cls) => Number(cls.total_siswa) > 0 && Number(cls.wali_terisi) < Number(cls.total_siswa)
+    );
+  }, [filteredKelasList]);
+
   // Filter antrean mapel belum selesai
   const filteredAntreanList = useMemo(() => {
     const list = data?.mapel_belum_lengkap || [];
@@ -199,7 +223,55 @@ const MonitoringRaport = () => {
 
   const requiresDeskripsi = data?.requires_deskripsi ?? tipeUjian !== 'PSTS';
 
-  // Salin ringkasan tunggakan nilai + deskripsi format WhatsApp
+  // Salin ringkasan pengingat Data Kewalian khusus Wali Kelas (terpisah dari guru mapel)
+  const handleCopyRekapWaliWa = async () => {
+    if (incompleteWaliClasses.length === 0) {
+      return notifyWarning('Seluruh data kewalian kelas pada daftar ini sudah lengkap (100%).');
+    }
+
+    const lines = [
+      `*MONITORING DATA KEWALIAN E-RAPORT*`,
+      `Periode: *${namaUjianAktif}* (${academicYearText})`,
+      `Kelas Belum Lengkap: *${incompleteWaliClasses.length} Kelas*`,
+      ``,
+      `*Daftar Kelengkapan Wali Kelas:*`
+    ];
+
+    incompleteWaliClasses.forEach((cls) => {
+      const total = Number(cls.total_siswa) || 0;
+      const lengkap = Number(cls.wali_terisi) || 0;
+      const persen = Number(cls.persen_wali) || 0;
+      const abs = Number(cls.wali_absensi_terisi) || 0;
+      const cat = Number(cls.wali_catatan_terisi) || 0;
+      const eks = Number(cls.wali_ekskul_terisi) || 0;
+
+      const rincianKurang = [];
+      if (abs < total) rincianKurang.push(`Absensi: ${abs}/${total}`);
+      if (cat < total) rincianKurang.push(`Catatan: ${cat}/${total}`);
+      if (eks < total) rincianKurang.push(`Ekskul: ${eks}/${total}`);
+
+      lines.push(
+        `\n• *Kelas ${cls.nama_kelas}* — Wali: *${cls.nama_wali}*`,
+        `  Lengkap: ${lengkap}/${total} Siswa (${persen}%)` +
+          (rincianKurang.length > 0 ? ` | Rincian: ${rincianKurang.join(', ')}` : '')
+      );
+    });
+
+    lines.push(
+      `\nMohon Bapak/Ibu Wali Kelas segera melengkapi *Absensi (S/I/A), Catatan Wali Kelas, dan Ekstrakurikuler* pada menu E-Raport. Terima kasih.`
+    );
+
+    try {
+      await navigator.clipboard.writeText(lines.join('\n'));
+      setCopiedWaliWa(true);
+      notifySuccess(`Rekap WA ${incompleteWaliClasses.length} Wali Kelas berhasil disalin!`);
+      setTimeout(() => setCopiedWaliWa(false), 2500);
+    } catch {
+      notifyError('Gagal menyalin teks ke clipboard.');
+    }
+  };
+
+  // Salin ringkasan tunggakan nilai + deskripsi guru mapel format WhatsApp
   const handleCopyRekapWa = async () => {
     const list = filteredAntreanList;
     if (list.length === 0) {
@@ -237,7 +309,7 @@ const MonitoringRaport = () => {
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       setCopiedWa(true);
-      notifySuccess('Rekap tunggakan berhasil disalin! Siap ditempel (Paste) ke WhatsApp.');
+      notifySuccess('Rekap tunggakan mapel berhasil disalin! Siap ditempel (Paste) ke WhatsApp.');
       setTimeout(() => setCopiedWa(false), 2500);
     } catch {
       notifyError('Gagal menyalin teks ke clipboard.');
@@ -261,7 +333,7 @@ const MonitoringRaport = () => {
 
   return (
     <div className="p-4 sm:p-6 bg-slate-50 min-h-screen font-sans text-slate-800 space-y-6 pb-20">
-      {/* HEADER & KARTU STATUS AKTIF (DISESUAIKAN PERSIS DENGAN INPUT NILAI RAPORT) */}
+      {/* HEADER & KARTU STATUS AKTIF */}
       <div className="flex flex-col xl:flex-row justify-between items-start xl:items-center gap-4">
         <div className="xl:max-w-2xl">
           <h1 className="text-2xl font-bold text-slate-900">Monitoring Progres Penilaian Raport</h1>
@@ -301,8 +373,25 @@ const MonitoringRaport = () => {
         </div>
       </div>
 
-      {/* KONTEN UTAMA MONITORING */}
-      {data ? (
+      {/* TAMPILAN JIKA AKSES DITOLAK (403 - GURU NON-WALI KELAS) */}
+      {accessDenied ? (
+        <div className="bg-white rounded-2xl border border-rose-200 p-10 text-center max-w-lg mx-auto space-y-3 shadow-sm">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <ShieldAlert size={26} />
+          </div>
+          <h2 className="text-base font-bold text-slate-900">Akses Terbatas</h2>
+          <p className="text-xs text-slate-500 leading-relaxed">
+            Halaman Monitoring Progres Raport hanya dapat diakses oleh <strong>Admin</strong>, <strong>Kepala Sekolah</strong>, dan <strong>Wali Kelas</strong> pada tahun ajaran aktif.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigate('/raport/input-nilai', { replace: true })}
+            className="px-4 py-2 bg-indigo-900 hover:bg-indigo-800 text-white rounded-xl text-xs font-bold transition"
+          >
+            Buka Input &amp; Katrol Nilai
+          </button>
+        </div>
+      ) : data ? (
         <>
           {/* 4 KARTU RINGKASAN PROGRES */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -311,7 +400,9 @@ const MonitoringRaport = () => {
                 <BarChart3 size={24} />
               </div>
               <div>
-                <p className="text-[11px] font-bold text-slate-400 uppercase">Progres Keseluruhan</p>
+                <p className="text-[11px] font-bold text-slate-400 uppercase">
+                  {isFullAccess ? 'Progres Keseluruhan' : 'Progres Kelas Binaan'}
+                </p>
                 <p className="text-2xl font-black text-indigo-900">{data.summary.overall_persen_nilai}%</p>
                 <p className="text-[11px] text-slate-500 mt-0.5">Periode {namaUjianAktif}</p>
               </div>
@@ -363,68 +454,97 @@ const MonitoringRaport = () => {
             {/* KOLOM KIRI (7 KOLOM): REKAP KELENGKAPAN PER KELAS AKTIF UJIAN */}
             <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
               <div className="p-4 border-b border-slate-200 bg-slate-50/80 space-y-3">
-                <div className="flex items-start justify-between gap-3">
+                <div className="flex flex-wrap sm:flex-nowrap items-start justify-between gap-3">
                   <div>
                     <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
                       <School size={16} className="text-indigo-600 shrink-0" />
-                      <span>Rekap Kelengkapan Per Kelas Aktif Ujian ({filteredKelasList.length})</span>
+                      <span>
+                        {isFullAccess
+                          ? `Rekap Kelengkapan Per Kelas Aktif Ujian (${filteredKelasList.length})`
+                          : `Rekap Kelengkapan Kelas Binaan (${filteredKelasList.length})`}
+                      </span>
                     </h3>
                     <p className="text-[11px] text-slate-500 mt-0.5">
                       Klik pada baris kelas untuk melihat rincian nilai, deskripsi &amp; status kewalian siswa
                     </p>
                   </div>
 
-                  {/* Tombol Refresh rapi sejajar header kartu */}
-                  <button
-                    type="button"
-                    onClick={() => fetchMonitoring(true)}
-                    disabled={loading}
-                    className="px-3 py-1.5 bg-white hover:bg-indigo-50 disabled:opacity-60 text-indigo-900 border border-slate-300 hover:border-indigo-300 rounded-xl text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition shrink-0"
-                    title="Muat ulang data monitoring terbaru"
-                  >
-                    <RefreshCw size={13} className={loading ? 'animate-spin text-indigo-600' : 'text-indigo-600'} />
-                    <span>{loading ? 'Memuat...' : 'Refresh'}</span>
-                  </button>
+                  {/* Aksi Header Kartu: Tombol Salin WA Wali Kelas (Terpisah) & Refresh */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    {isFullAccess && (
+                      <button
+                        type="button"
+                        onClick={handleCopyRekapWaliWa}
+                        disabled={incompleteWaliClasses.length === 0}
+                        className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 disabled:opacity-50 text-amber-900 border border-amber-200 rounded-xl text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition shrink-0"
+                        title="Salin daftar pengingat Wali Kelas yang data kewaliannya belum lengkap (format WhatsApp)"
+                      >
+                        {copiedWaliWa ? (
+                          <Check size={13} className="text-emerald-600" />
+                        ) : (
+                          <Copy size={13} className="text-amber-700" />
+                        )}
+                        <span>
+                          {copiedWaliWa
+                            ? 'Tersalin'
+                            : `Salin WA Wali${incompleteWaliClasses.length > 0 ? ` (${incompleteWaliClasses.length})` : ''}`}
+                        </span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => fetchMonitoring(true)}
+                      disabled={loading}
+                      className="px-3 py-1.5 bg-white hover:bg-indigo-50 disabled:opacity-60 text-indigo-900 border border-slate-300 hover:border-indigo-300 rounded-xl text-[11px] font-bold flex items-center gap-1.5 shadow-2xs transition shrink-0"
+                      title="Muat ulang data monitoring terbaru"
+                    >
+                      <RefreshCw size={13} className={loading ? 'animate-spin text-indigo-600' : 'text-indigo-600'} />
+                      <span>{loading ? 'Memuat...' : 'Refresh'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Bar Filter Kelas */}
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <div className="sm:col-span-5 relative">
-                    <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      type="text"
-                      value={searchKelas}
-                      onChange={(e) => setSearchKelas(e.target.value)}
-                      placeholder="Cari kelas / wali kelas..."
-                      className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs outline-none focus:border-indigo-500"
-                    />
-                  </div>
+                {isFullAccess && (
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <div className="sm:col-span-5 relative">
+                      <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                      <input
+                        type="text"
+                        value={searchKelas}
+                        onChange={(e) => setSearchKelas(e.target.value)}
+                        placeholder="Cari kelas / wali kelas..."
+                        className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs outline-none focus:border-indigo-500"
+                      />
+                    </div>
 
-                  <div className="sm:col-span-3">
-                    <select
-                      value={filterTingkat}
-                      onChange={(e) => setFilterTingkat(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
-                    >
-                      <option value="ALL">Semua Tingkat</option>
-                      <option value="7">Kelas 7</option>
-                      <option value="8">Kelas 8</option>
-                      <option value="9">Kelas 9</option>
-                    </select>
-                  </div>
+                    <div className="sm:col-span-3">
+                      <select
+                        value={filterTingkat}
+                        onChange={(e) => setFilterTingkat(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
+                      >
+                        <option value="ALL">Semua Tingkat</option>
+                        <option value="7">Kelas 7</option>
+                        <option value="8">Kelas 8</option>
+                        <option value="9">Kelas 9</option>
+                      </select>
+                    </div>
 
-                  <div className="sm:col-span-4">
-                    <select
-                      value={filterStatusKelas}
-                      onChange={(e) => setFilterStatusKelas(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
-                    >
-                      <option value="ALL">Semua Status</option>
-                      <option value="LENGKAP">Siap Cetak (100%)</option>
-                      <option value="BELUM">Belum Lengkap (&lt;100%)</option>
-                    </select>
+                    <div className="sm:col-span-4">
+                      <select
+                        value={filterStatusKelas}
+                        onChange={(e) => setFilterStatusKelas(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
+                      >
+                        <option value="ALL">Semua Status</option>
+                        <option value="LENGKAP">Siap Cetak (100%)</option>
+                        <option value="BELUM">Belum Lengkap (&lt;100%)</option>
+                      </select>
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
 
               <div className="overflow-x-auto">
@@ -556,7 +676,7 @@ const MonitoringRaport = () => {
 
                 {/* Filter Antrean */}
                 <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <div className="sm:col-span-7 relative">
+                  <div className={`${activeExamClasses.length > 1 ? 'sm:col-span-7' : 'sm:col-span-12'} relative`}>
                     <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
                     <input
                       type="text"
@@ -566,20 +686,22 @@ const MonitoringRaport = () => {
                       className="w-full pl-8 pr-3 py-1.5 bg-white border border-slate-300 rounded-xl text-xs outline-none focus:border-indigo-500"
                     />
                   </div>
-                  <div className="sm:col-span-5">
-                    <select
-                      value={filterKelasAntrean}
-                      onChange={(e) => setFilterKelasAntrean(e.target.value)}
-                      className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
-                    >
-                      <option value="ALL">Semua Kelas</option>
-                      {activeExamClasses.map((c) => (
-                        <option key={c.class_id} value={c.class_id}>
-                          {c.nama_kelas}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+                  {activeExamClasses.length > 1 && (
+                    <div className="sm:col-span-5">
+                      <select
+                        value={filterKelasAntrean}
+                        onChange={(e) => setFilterKelasAntrean(e.target.value)}
+                        className="w-full px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-xs font-semibold text-slate-700 outline-none focus:border-indigo-500"
+                      >
+                        <option value="ALL">Semua Kelas</option>
+                        {activeExamClasses.map((c) => (
+                          <option key={c.class_id} value={c.class_id}>
+                            {c.nama_kelas}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -589,7 +711,7 @@ const MonitoringRaport = () => {
                     <CheckCircle2 size={28} className="text-emerald-500 mx-auto" />
                     <p className="text-emerald-700 text-xs font-bold">
                       {data.mapel_belum_lengkap.length === 0
-                        ? 'Seluruh mata pelajaran di semua kelas aktif sudah terisi lengkap!'
+                        ? 'Seluruh mata pelajaran sudah terisi lengkap!'
                         : 'Tidak ada antrean yang sesuai dengan filter.'}
                     </p>
                   </div>
@@ -611,7 +733,7 @@ const MonitoringRaport = () => {
                         className={`p-3.5 flex items-center justify-between gap-3 transition ${
                           clsObj ? 'hover:bg-amber-50/40 cursor-pointer' : 'hover:bg-slate-50'
                         }`}
-                        title={clsObj ? `Klik untuk melihat guru pengampu di Kelas ${item.nama_kelas}` : ''}
+                        title={clsObj ? `Klik untuk melihat rincian mapel Kelas ${item.nama_kelas}` : ''}
                       >
                         <div className="min-w-0">
                           <p className="text-xs font-bold text-slate-800 flex items-center gap-1.5 truncate">
@@ -657,7 +779,7 @@ const MonitoringRaport = () => {
       )}
 
       {/* =====================================================================
-          MODAL POPUP DETAIL PROGRES KELAS (SAMA DENGAN ADMIN DASHBOARD)
+          MODAL POPUP DETAIL PROGRES KELAS
       ====================================================================== */}
       {selectedClassCard && (
         <div
@@ -665,7 +787,7 @@ const MonitoringRaport = () => {
           onClick={handleCloseClassDetail}
         >
           <div
-            className="bg-white w-full max-w-4xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
+            className="bg-white w-full max-w-5xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[90vh]"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header Modal */}
@@ -802,14 +924,16 @@ const MonitoringRaport = () => {
                             {classDetailData.requires_deskripsi && (
                               <th className="py-2.5 px-3 whitespace-nowrap text-center">Deskripsi</th>
                             )}
-                            <th className="py-2.5 px-3 whitespace-nowrap w-32">Progres</th>
+                            <th className="py-2.5 px-3 whitespace-nowrap w-28">Progres</th>
                             <th className="py-2.5 px-3 whitespace-nowrap text-center">Status</th>
+                            <th className="py-2.5 px-3 whitespace-nowrap text-center">Aksi</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
                           {classDetailData.detail_mapel.map((m) => {
                             const nilaiCount = m.nilai_terisi ?? m.terisi;
                             const descCount = m.deskripsi_terisi ?? 0;
+                            const isComplete = m.status === 'Lengkap';
 
                             return (
                               <tr key={m.subject_id} className="hover:bg-slate-50">
@@ -856,13 +980,37 @@ const MonitoringRaport = () => {
                                 <td className="py-2.5 px-3 whitespace-nowrap text-center">
                                   <span
                                     className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                                      m.status === 'Lengkap'
+                                      isComplete
                                         ? 'bg-emerald-100 text-emerald-700'
                                         : 'bg-amber-100 text-amber-800'
                                     }`}
                                   >
                                     {m.status_detail || m.status}
                                   </span>
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap text-center">
+                                  {m.can_input_nilai ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleGoToInputNilai(selectedClassCard.class_id, m.subject_id)}
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-bold transition ${
+                                        isComplete
+                                          ? 'bg-white hover:bg-indigo-50 text-indigo-800 border border-indigo-200'
+                                          : 'bg-indigo-900 hover:bg-indigo-800 text-white shadow-2xs'
+                                      }`}
+                                      title={`Buka halaman Input & Katrol Nilai ${m.nama_mapel} Kelas ${selectedClassCard.nama_kelas}`}
+                                    >
+                                      <Edit3 size={12} />
+                                      <span>{isComplete ? 'Edit Nilai' : 'Input Nilai'}</span>
+                                    </button>
+                                  ) : (
+                                    <span
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-400 text-[10px] font-semibold"
+                                      title="Hanya dapat diinput oleh guru pengampu mapel ini atau Admin"
+                                    >
+                                      <Lock size={11} /> Terkunci
+                                    </span>
+                                  )}
                                 </td>
                               </tr>
                             );

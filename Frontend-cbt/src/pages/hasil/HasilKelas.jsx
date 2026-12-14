@@ -10,7 +10,7 @@ import {
   ArrowLeft, Printer, Search, RotateCcw,
   Eye, Award, Users, CheckCircle, XCircle,
   Trophy, BarChart2, Calendar, ClipboardCheck,
-  FileSpreadsheet, X
+  FileSpreadsheet, X, Edit3, Clock, AlertCircle
 } from 'lucide-react';
 import { notifySuccess, notifyWarning, notifyError } from '../../utils/alertHelper';
 
@@ -35,6 +35,10 @@ const HasilKelas = () => {
 
   // State Data Utama
   const [data, setData] = useState(null);
+  const [essayMeta, setEssayMeta] = useState({
+    jumlah_soal_essay: 0,
+    by_student_exam_id: {}
+  });
   const [schoolSettings, setSchoolSettings] = useState({});
   const [activeSettings, setActiveSettings] = useState({
     tahun_ajaran: localStorage.getItem('activeYearText') || 'Memuat...',
@@ -83,12 +87,13 @@ const HasilKelas = () => {
     return `${baseUrl}/uploads/logos/${cleanPath}`;
   };
 
-  // Fetch Data Hasil Ujian, Pengaturan Sekolah & Periode Aktif
+  // Fetch Data Hasil Ujian, Status Koreksi Esai, Pengaturan Sekolah & Periode Aktif
   const fetchDetailHasil = async () => {
     try {
       setLoading(true);
-      const [hasilRes, schoolRes, activeRes] = await Promise.all([
+      const [hasilRes, koreksiRes, schoolRes, activeRes] = await Promise.all([
         api.get(`/api/admin/hasil/kelas/${exam_id}`),
+        api.get(`/api/admin/hasil/koreksi-essay/${exam_id}`).catch(() => ({ data: {} })),
         api.get('/api/settings').catch(() => ({ data: {} })),
         api.get('/api/settings/aktif').catch(() => ({ data: {} }))
       ]);
@@ -96,6 +101,28 @@ const HasilKelas = () => {
       if (hasilRes.data?.success) {
         setData(hasilRes.data.data);
       }
+
+      // Sinkronkan metadata soal esai & status koreksi per siswa
+      const kPayload = koreksiRes.data?.data || {};
+      const soalEssayArr = Array.isArray(kPayload.soal_essay) ? kPayload.soal_essay : [];
+      const siswaEssayArr = Array.isArray(kPayload.siswa) ? kPayload.siswa : [];
+      const byStudentMap = {};
+
+      siswaEssayArr.forEach((st) => {
+        byStudentMap[Number(st.student_exam_id)] = {
+          essay_belum_dikoreksi: Number(st.essay_belum_dikoreksi || 0),
+          is_fully_graded: Boolean(st.is_fully_graded)
+        };
+      });
+
+      const fallbackEssayCount = Number(
+        hasilRes.data?.data?.statistik?.jumlah_soal_essay ?? soalEssayArr.length ?? 0
+      );
+
+      setEssayMeta({
+        jumlah_soal_essay: soalEssayArr.length > 0 ? soalEssayArr.length : fallbackEssayCount,
+        by_student_exam_id: byStudentMap
+      });
 
       const sData = schoolRes.data?.data || schoolRes.data || {};
       setSchoolSettings(sData);
@@ -133,29 +160,79 @@ const HasilKelas = () => {
     fetchDetailHasil();
   }, [exam_id]);
 
+  // Gabungkan data siswa dengan status koreksi esai
+  const enrichedSiswaList = useMemo(() => {
+    if (!data?.siswa) return [];
+    return data.siswa.map((s) => {
+      const meta = essayMeta.by_student_exam_id[Number(s.student_exam_id)];
+      const pendingCount =
+        s.essay_belum_dikoreksi !== undefined
+          ? Number(s.essay_belum_dikoreksi)
+          : meta
+            ? meta.essay_belum_dikoreksi
+            : 0;
+      const isEssayGraded =
+        essayMeta.jumlah_soal_essay === 0
+          ? true
+          : s.is_fully_graded !== undefined
+            ? Boolean(s.is_fully_graded)
+            : pendingCount === 0;
+
+      return {
+        ...s,
+        essay_belum_dikoreksi: pendingCount,
+        is_essay_graded: isEssayGraded
+      };
+    });
+  }, [data, essayMeta]);
+
+  // Ringkasan koreksi esai pada ujian ini
+  const essaySummary = useMemo(() => {
+    const jumlahSoalEssay = essayMeta.jumlah_soal_essay;
+    const siswaBelumDikoreksi = enrichedSiswaList.filter(
+      (s) => s.essay_belum_dikoreksi > 0
+    ).length;
+    const totalButirBelumDikoreksi = enrichedSiswaList.reduce(
+      (acc, s) => acc + Number(s.essay_belum_dikoreksi || 0),
+      0
+    );
+
+    return {
+      hasEssay: jumlahSoalEssay > 0,
+      jumlahSoalEssay,
+      siswaBelumDikoreksi,
+      totalButirBelumDikoreksi
+    };
+  }, [enrichedSiswaList, essayMeta.jumlah_soal_essay]);
+
   // Daftar Kelas Unik dari Peserta yang Selesai
   const uniqueKelas = useMemo(() => {
-    if (!data?.siswa) return [];
-    const list = [...new Set(data.siswa.map((s) => s.kelas).filter(Boolean))];
+    if (enrichedSiswaList.length === 0) return [];
+    const list = [...new Set(enrichedSiswaList.map((s) => s.kelas).filter(Boolean))];
     return list.sort((a, b) => String(a).localeCompare(String(b), 'id', { numeric: true }));
-  }, [data]);
+  }, [enrichedSiswaList]);
 
   // Filter Data Siswa
   const filteredSiswa = useMemo(() => {
-    if (!data?.siswa) return [];
-    return data.siswa.filter((s) => {
+    return enrichedSiswaList.filter((s) => {
       const q = searchTerm.toLowerCase();
       const matchSearch =
         (s.nama && s.nama.toLowerCase().includes(q)) ||
         (s.nis && s.nis.toLowerCase().includes(q)) ||
         (s.kelas && s.kelas.toLowerCase().includes(q));
       const matchKelas = filterKelas === 'ALL' || s.kelas === filterKelas;
-      const matchStatus =
-        filterStatus === 'ALL' ||
-        String(s.status || '').toLowerCase() === String(filterStatus).toLowerCase();
+
+      let matchStatus = true;
+      if (filterStatus === 'PENDING_ESSAY') {
+        matchStatus = s.essay_belum_dikoreksi > 0;
+      } else if (filterStatus !== 'ALL') {
+        matchStatus =
+          String(s.status || '').toLowerCase() === String(filterStatus).toLowerCase();
+      }
+
       return matchSearch && matchKelas && matchStatus;
     });
-  }, [data, searchTerm, filterKelas, filterStatus]);
+  }, [enrichedSiswaList, searchTerm, filterKelas, filterStatus]);
 
   // Statistik Dinamis (Mengikuti filter kelas jika dipilih)
   const displayedStats = useMemo(() => {
@@ -291,17 +368,24 @@ const HasilKelas = () => {
     ];
 
     filteredSiswa.forEach((s) => {
+      const hasPending = s.essay_belum_dikoreksi > 0;
       const isLulus = String(s.status || '').toLowerCase() === 'lulus';
+      const statusText = hasPending
+        ? 'MENUNGGU KOREKSI'
+        : isLulus
+          ? 'LULUS'
+          : 'REMEDIAL';
+
       const statusStyle = {
         ...styles.cellCenter,
         font: {
           name: 'Arial',
           sz: 10,
           bold: true,
-          color: { rgb: isLulus ? '047857' : 'BE123C' }
+          color: { rgb: hasPending ? 'B45309' : isLulus ? '047857' : 'BE123C' }
         },
         fill: {
-          fgColor: { rgb: isLulus ? 'ECFDF5' : 'FFF1F2' }
+          fgColor: { rgb: hasPending ? 'FFFBEB' : isLulus ? 'ECFDF5' : 'FFF1F2' }
         }
       };
 
@@ -314,7 +398,7 @@ const HasilKelas = () => {
         { v: Number(s.jumlah_benar || 0), s: styles.cellCenter },
         { v: Number(s.jumlah_salah || 0), s: styles.cellCenter },
         { v: Number(s.nilai_akhir || 0), s: { ...styles.cellCenter, font: { name: 'Arial', sz: 10, bold: true } } },
-        { v: isLulus ? 'LULUS' : 'REMEDIAL', s: statusStyle }
+        { v: statusText, s: statusStyle }
       ]);
     });
 
@@ -333,7 +417,7 @@ const HasilKelas = () => {
       { wch: 9 },
       { wch: 9 },
       { wch: 13 },
-      { wch: 14 }
+      { wch: 20 }
     ];
 
     const workbook = XLSX.utils.book_new();
@@ -410,6 +494,11 @@ const HasilKelas = () => {
               <span className="px-2.5 py-0.5 bg-slate-200/80 text-slate-700 font-bold text-xs rounded-md">
                 KKM: {kkmAktif}
               </span>
+              {essaySummary.hasEssay && (
+                <span className="px-2.5 py-0.5 bg-amber-100 text-amber-800 font-bold text-xs rounded-md">
+                  {essaySummary.jumlahSoalEssay} Butir Esai
+                </span>
+              )}
               <span className="text-xs text-slate-500 font-medium">
                 • Pengampu: <strong className="text-slate-700">{ujian.guru || 'Admin'}</strong>
               </span>
@@ -453,9 +542,28 @@ const HasilKelas = () => {
       </div>
 
       {/* ====================================================================
-          BARIS AKSI: ANALISIS SOAL, EXPORT EXCEL & CETAK PDF (RAPI & SEJAJAR)
+          BARIS AKSI: KOREKSI ESAI, ANALISIS SOAL, EXPORT EXCEL & CETAK PDF
       ==================================================================== */}
       <div className="flex flex-wrap items-center justify-end gap-2.5 mb-5">
+        {essaySummary.hasEssay && (
+          <button
+            type="button"
+            onClick={() => navigate(`/hasil/koreksi-essay/${exam_id}`)}
+            className={`flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl font-bold text-xs transition shadow-sm whitespace-nowrap ${
+              essaySummary.siswaBelumDikoreksi > 0
+                ? 'bg-amber-500 hover:bg-amber-600 text-slate-950'
+                : 'bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300'
+            }`}
+          >
+            <Edit3 size={15} className="shrink-0" />
+            <span>
+              {essaySummary.siswaBelumDikoreksi > 0
+                ? `Koreksi Esai (${essaySummary.siswaBelumDikoreksi} Siswa)`
+                : 'Koreksi Esai (Selesai)'}
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={() => navigate(`/hasil/analisis/${exam_id}`)}
@@ -483,6 +591,34 @@ const HasilKelas = () => {
           <span>Cetak PDF</span>
         </button>
       </div>
+
+      {/* BANNER PERINGATAN KOREKSI ESAI BELUM SELESAI */}
+      {essaySummary.hasEssay && essaySummary.siswaBelumDikoreksi > 0 && (
+        <div className="mb-5 bg-amber-50 border border-amber-200 rounded-xl p-3.5 sm:px-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="p-2 bg-amber-100 text-amber-700 rounded-lg shrink-0">
+              <AlertCircle size={18} />
+            </div>
+            <div className="text-xs text-amber-950">
+              <p className="font-bold">
+                Menunggu Penilaian Esai: {essaySummary.siswaBelumDikoreksi} Siswa ({essaySummary.totalButirBelumDikoreksi} Jawaban)
+              </p>
+              <p className="text-amber-800 mt-0.5">
+                Nilai akhir siswa di bawah ini masih bersifat sementara sebelum seluruh jawaban esai dikoreksi.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => navigate(`/hasil/koreksi-essay/${exam_id}`)}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-xs font-bold transition shrink-0"
+          >
+            <Edit3 size={14} />
+            <span>Mulai Koreksi Esai</span>
+          </button>
+        </div>
+      )}
 
       {/* WIDGET STATISTIK & PERINGKAT 3 TERATAS */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-6">
@@ -631,6 +767,11 @@ const HasilKelas = () => {
             <option value="ALL">Semua Status</option>
             <option value="Lulus">Lulus KKM (≥ {kkmAktif})</option>
             <option value="Remedial">Remedial (&lt; {kkmAktif})</option>
+            {essaySummary.hasEssay && (
+              <option value="PENDING_ESSAY">
+                Perlu Koreksi Esai ({essaySummary.siswaBelumDikoreksi})
+              </option>
+            )}
           </select>
         </div>
       </div>
@@ -663,8 +804,15 @@ const HasilKelas = () => {
               ) : (
                 filteredSiswa.map((s) => {
                   const isLulus = String(s.status || '').toLowerCase() === 'lulus';
+                  const hasPendingEssay = s.essay_belum_dikoreksi > 0;
+
                   return (
-                    <tr key={s.student_exam_id} className="hover:bg-slate-50/80 transition">
+                    <tr
+                      key={s.student_exam_id}
+                      className={`transition ${
+                        hasPendingEssay ? 'bg-amber-50/25 hover:bg-amber-50/50' : 'hover:bg-slate-50/80'
+                      }`}
+                    >
                       <td className="py-3.5 px-4 text-center font-bold">
                         {s.rank === 1 ? (
                           <span className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-amber-100 text-amber-700 font-extrabold">1</span>
@@ -690,23 +838,52 @@ const HasilKelas = () => {
                         <span className="text-rose-500 font-bold">{s.jumlah_salah}</span>
                       </td>
                       <td className="py-3.5 px-4 text-center">
-                        <span className="text-sm font-extrabold text-slate-900">
+                        <span
+                          className={`text-sm font-extrabold ${
+                            hasPendingEssay ? 'text-amber-700' : 'text-slate-900'
+                          }`}
+                        >
                           {formatAngka(s.nilai_akhir)}
                         </span>
                       </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <span
-                          className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
-                            isLulus
-                              ? 'bg-emerald-100 text-emerald-700'
-                              : 'bg-rose-100 text-rose-700'
-                          }`}
-                        >
-                          {isLulus ? 'Lulus' : 'Remedial'}
-                        </span>
+                      <td className="py-3.5 px-4 text-center whitespace-nowrap">
+                        {hasPendingEssay ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                            <Clock size={11} /> Koreksi Esai ({s.essay_belum_dikoreksi})
+                          </span>
+                        ) : (
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              isLulus
+                                ? 'bg-emerald-100 text-emerald-700'
+                                : 'bg-rose-100 text-rose-700'
+                            }`}
+                          >
+                            {isLulus ? 'Lulus' : 'Remedial'}
+                          </span>
+                        )}
                       </td>
                       <td className="py-3.5 px-4">
                         <div className="flex items-center justify-center gap-1.5">
+                          {essaySummary.hasEssay && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                navigate(`/hasil/koreksi-essay/${exam_id}`, {
+                                  state: { student_exam_id: s.student_exam_id }
+                                })
+                              }
+                              className={`p-1.5 rounded-lg transition ${
+                                hasPendingEssay
+                                  ? 'bg-amber-100 hover:bg-amber-200 text-amber-900'
+                                  : 'bg-slate-100 hover:bg-amber-100 text-slate-600 hover:text-amber-900'
+                              }`}
+                              title="Koreksi Jawaban Esai Siswa Ini"
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => navigate(`/hasil/siswa-detail/${s.student_exam_id}`)}
@@ -716,6 +893,7 @@ const HasilKelas = () => {
                             <Eye size={14} />
                             <span>Detail</span>
                           </button>
+
                           {isAdmin && (
                             <button
                               type="button"
@@ -838,7 +1016,7 @@ const HasilKelas = () => {
                 </p>
               </div>
 
-{/* IDENTITAS UJIAN & RINGKASAN */}
+              {/* IDENTITAS UJIAN & RINGKASAN */}
               <div className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-xs mb-5 bg-slate-50 p-3.5 rounded-lg border border-slate-200">
                 <div className="space-y-1.5">
                   <div className="grid grid-cols-[115px_10px_1fr] items-baseline">
@@ -894,7 +1072,7 @@ const HasilKelas = () => {
                     <th className="border border-slate-400 py-2 px-2 text-center w-14">Benar</th>
                     <th className="border border-slate-400 py-2 px-2 text-center w-14">Salah</th>
                     <th className="border border-slate-400 py-2 px-2 text-center w-20">Nilai</th>
-                    <th className="border border-slate-400 py-2 px-2 text-center w-24">Keterangan</th>
+                    <th className="border border-slate-400 py-2 px-2 text-center w-28">Keterangan</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -910,7 +1088,7 @@ const HasilKelas = () => {
                         {formatAngka(s.nilai_akhir)}
                       </td>
                       <td className="border border-slate-400 py-1.5 px-2 text-center font-semibold">
-                        {s.status}
+                        {s.essay_belum_dikoreksi > 0 ? 'Menunggu Koreksi' : s.status}
                       </td>
                     </tr>
                   ))}

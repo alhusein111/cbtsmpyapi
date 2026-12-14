@@ -12,6 +12,12 @@ const parseKelasPeserta = (raw) => {
   }
 };
 
+// Helper: Cek apakah tipe soal merupakan soal esai/uraian
+const isEssayType = (tipe) => {
+  const val = String(tipe || '').trim().toUpperCase();
+  return val === 'ESSAY' || val === 'URAIAN';
+};
+
 // Helper: Hitung durasi pengerjaan dalam format teks ringkas
 const formatDurasiPengerjaan = (mulai, selesai) => {
   if (!mulai || !selesai) return '-';
@@ -74,7 +80,22 @@ const hasilController = {
           s.nama_mapel AS mapel,
           COALESCE(u.nama_lengkap, 'Admin') AS guru, 
           (SELECT COUNT(*) FROM student_exams WHERE exam_id = e.id) AS total_peserta,
-          (SELECT COUNT(*) FROM student_exams WHERE exam_id = e.id AND status = 'Selesai') AS selesai
+          (SELECT COUNT(*) FROM student_exams WHERE exam_id = e.id AND status = 'Selesai') AS selesai,
+          (
+            SELECT COUNT(*) 
+            FROM questions q 
+            WHERE q.exam_id = e.id AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+          ) AS jumlah_soal_essay,
+          (
+            SELECT COUNT(DISTINCT se2.id)
+            FROM student_exams se2
+            JOIN student_answers sa2 ON sa2.student_exam_id = se2.id
+            JOIN questions q2 ON sa2.question_id = q2.id
+            WHERE se2.exam_id = e.id
+              AND se2.status = 'Selesai'
+              AND UPPER(q2.tipe_soal) IN ('ESSAY', 'URAIAN')
+              AND sa2.is_correct IS NULL
+          ) AS belum_dikoreksi_essay
         FROM exams e
         JOIN subjects s ON e.subject_id = s.id
         LEFT JOIN users_staff u ON e.guru_id = u.id 
@@ -128,9 +149,14 @@ const hasilController = {
 
         const daftar_tingkat = [...new Set(daftar_kelas.map((c) => String(c.tingkat)))].sort();
         const kelas_label = daftar_kelas.map((c) => c.nama_kelas).join(', ');
+        const jumlahSoalEssay = Number(row.jumlah_soal_essay || 0);
+        const belumDikoreksiEssay = Number(row.belum_dikoreksi_essay || 0);
 
         return {
           ...row,
+          jumlah_soal_essay: jumlahSoalEssay,
+          belum_dikoreksi_essay: belumDikoreksiEssay,
+          has_essay: jumlahSoalEssay > 0,
           daftar_kelas,
           daftar_tingkat,
           kelas_label
@@ -165,7 +191,6 @@ const hasilController = {
     const { exam_id } = req.params;
 
     try {
-      // Ambil metadata paket ujian terlebih dahulu agar tetap tersedia walau belum ada siswa selesai
       const [examRows] = await db.query(
         `
         SELECT 
@@ -176,7 +201,12 @@ const hasilController = {
           COALESCE(et.nama_ujian, '-') AS tipe_ujian,
           CONCAT(ay.tahun_pelajaran, ' - Semester ', ay.semester) AS tahun_ajaran,
           e.tanggal_ujian AS tanggal,
-          e.durasi
+          e.durasi,
+          (
+            SELECT COUNT(*) 
+            FROM questions q 
+            WHERE q.exam_id = e.id AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+          ) AS jumlah_soal_essay
         FROM exams e
         LEFT JOIN subjects sub ON e.subject_id = sub.id
         LEFT JOIN users_staff u ON e.guru_id = u.id
@@ -191,7 +221,12 @@ const hasilController = {
         return res.status(404).json({ success: false, message: 'Data ujian tidak ditemukan.' });
       }
 
-      const ujianInfo = examRows[0];
+      const jumlahSoalEssay = Number(examRows[0].jumlah_soal_essay || 0);
+      const ujianInfo = {
+        ...examRows[0],
+        jumlah_soal_essay: jumlahSoalEssay,
+        has_essay: jumlahSoalEssay > 0
+      };
 
       const [hasilRows] = await db.query(
         `
@@ -206,8 +241,51 @@ const hasilController = {
           se.waktu_mulai_pengerjaan,
           se.waktu_selesai_pengerjaan,
           COALESCE(ks.kkm_value, 75) AS kkm,
-          (SELECT COUNT(*) FROM student_answers sa WHERE sa.student_exam_id = se.id AND sa.is_correct = 1) AS jumlah_benar,
-          (SELECT COUNT(*) FROM student_answers sa WHERE sa.student_exam_id = se.id AND (sa.is_correct = 0 OR sa.is_correct IS NULL)) AS jumlah_salah,
+          (
+            SELECT COUNT(*) 
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = se.id 
+              AND UPPER(q.tipe_soal) NOT IN ('ESSAY', 'URAIAN')
+              AND sa.is_correct = 1
+          ) AS jumlah_benar,
+          (
+            SELECT COUNT(*) 
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = se.id 
+              AND UPPER(q.tipe_soal) NOT IN ('ESSAY', 'URAIAN')
+              AND (sa.is_correct = 0 OR sa.is_correct IS NULL)
+          ) AS jumlah_salah,
+          (
+            SELECT COUNT(*) 
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = se.id 
+              AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+          ) AS essay_total,
+          (
+            SELECT COUNT(*) 
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = se.id 
+              AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+              AND sa.is_correct IS NULL
+          ) AS essay_belum_koreksi,
+          (
+            SELECT COALESCE(SUM(sa.score), 0)
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = se.id 
+              AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+          ) AS essay_skor,
+          (
+            SELECT COALESCE(SUM(q.bobot), 0)
+            FROM student_answers sa 
+            JOIN questions q ON sa.question_id = q.id
+            WHERE sa.student_exam_id = se.id 
+              AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+          ) AS essay_bobot_maks,
           CASE 
             WHEN se.nilai_akhir >= COALESCE(ks.kkm_value, 75) THEN 'Lulus'
             ELSE 'Remedial'
@@ -231,6 +309,10 @@ const hasilController = {
             statistik: {
               kkm_digunakan: 75,
               mapel: ujianInfo.mapel || '-',
+              jumlah_soal_essay: jumlahSoalEssay,
+              has_essay: jumlahSoalEssay > 0,
+              perlu_koreksi_essay: 0,
+              sudah_koreksi_essay: 0,
               rata_rata: 0,
               tertinggi: 0,
               terendah: 0,
@@ -256,15 +338,29 @@ const hasilController = {
       const tertinggi = Math.max(...scores);
       const terendah = Math.min(...scores);
 
-      const hasilWithRank = hasilRows.map((item, index) => ({
-        ...item,
-        kelas: item.kelas || '-',
-        durasi_pengerjaan: formatDurasiPengerjaan(
-          item.waktu_mulai_pengerjaan,
-          item.waktu_selesai_pengerjaan
-        ),
-        rank: index + 1
-      }));
+      const hasilWithRank = hasilRows.map((item, index) => {
+        const essayTotal = Number(item.essay_total || 0);
+        const essayBelumKoreksi = Number(item.essay_belum_koreksi || 0);
+        return {
+          ...item,
+          kelas: item.kelas || '-',
+          essay_total: essayTotal,
+          essay_belum_koreksi: essayBelumKoreksi,
+          essay_skor: Number(item.essay_skor || 0),
+          essay_bobot_maks: Number(item.essay_bobot_maks || 0),
+          perlu_koreksi_essay: essayBelumKoreksi > 0,
+          durasi_pengerjaan: formatDurasiPengerjaan(
+            item.waktu_mulai_pengerjaan,
+            item.waktu_selesai_pengerjaan
+          ),
+          rank: index + 1
+        };
+      });
+
+      const perluKoreksiCount = hasilWithRank.filter((s) => s.perlu_koreksi_essay).length;
+      const sudahKoreksiCount = hasilWithRank.filter(
+        (s) => s.essay_total > 0 && !s.perlu_koreksi_essay
+      ).length;
 
       res.json({
         success: true,
@@ -274,6 +370,10 @@ const hasilController = {
             kkm_digunakan: KKM,
             mapel: ujianInfo.mapel || '-',
             kelas_terdeteksi: hasilRows[0].grade_level,
+            jumlah_soal_essay: jumlahSoalEssay,
+            has_essay: jumlahSoalEssay > 0,
+            perlu_koreksi_essay: perluKoreksiCount,
+            sudah_koreksi_essay: sudahKoreksiCount,
             total_siswa: totalSiswa,
             total_selesai: totalSiswa,
             rata_rata: rataRata,
@@ -296,7 +396,7 @@ const hasilController = {
     }
   },
 
-  // 3. DETAIL JAWABAN SISWA (Selaras dengan DetailSiswa.jsx untuk tipe soal PG, BS & MJ)
+  // 3. DETAIL JAWABAN SISWA (Mendukung PG, BS, MJ & ESSAY beserta rubrik & skor)
   getDetailSiswaUjian: async (req, res) => {
     const { student_exam_id } = req.params;
 
@@ -339,7 +439,6 @@ const hasilController = {
 
       const header = headerRows[0];
 
-      // Ambil daftar jawaban siswa beserta detail butir soal & opsi terpilih
       const [jawabanRows] = await db.query(
         `
         SELECT 
@@ -349,8 +448,10 @@ const hasilController = {
           sa.opsi_id,
           sa.jawaban_matching,
           sa.is_correct,
+          sa.score,
           q.tipe_soal,
           q.teks_soal AS pertanyaan,
+          q.bobot,
           qo_selected.teks_opsi AS selected_opsi_text
         FROM student_answers sa
         JOIN questions q ON sa.question_id = q.id
@@ -364,11 +465,12 @@ const hasilController = {
       const questionIds = [...new Set(jawabanRows.map((j) => j.question_id))];
       const correctOptionsMap = new Map();
       const matchingsMap = new Map();
+      const essaysMap = new Map();
 
       if (questionIds.length > 0) {
         const placeholders = questionIds.map(() => '?').join(',');
 
-        // Ambil kunci jawaban PG & BS
+        // Kunci jawaban PG & BS
         const [correctOptions] = await db.query(
           `
           SELECT question_id, teks_opsi
@@ -385,7 +487,7 @@ const hasilController = {
           correctOptionsMap.set(opt.question_id, existing);
         });
 
-        // Ambil pasangan kunci jawaban Menjodohkan (MJ)
+        // Pasangan kunci jawaban Menjodohkan (MJ)
         const [matchingRows] = await db.query(
           `
           SELECT id, question_id, kunci_kiri, kunci_kanan
@@ -401,14 +503,42 @@ const hasilController = {
           existing.push({ id: m.id, kiri: m.kunci_kiri, kanan: m.kunci_kanan });
           matchingsMap.set(m.question_id, existing);
         });
+
+        // Referensi kunci, kata kunci, rubrik & gambar kunci untuk ESSAY
+        const [essayRows] = await db.query(
+          `
+          SELECT question_id, kunci_jawaban, kata_kunci, rubrik_penilaian, gambar_kunci
+          FROM question_essays
+          WHERE question_id IN (${placeholders})
+          `,
+          questionIds
+        );
+
+        essayRows.forEach((es) => {
+          essaysMap.set(es.question_id, es);
+        });
       }
 
       const formattedJawaban = jawabanRows.map((row, idx) => {
         const tipe = String(row.tipe_soal || 'PG').toUpperCase();
+        const bobot = Number(row.bobot || 1);
+        const score = Number(row.score || 0);
         let studentAnswerText = 'Tidak Dijawab';
         let kunciJawabanText = '-';
+        let essayDetail = null;
 
-        if (tipe === 'MJ') {
+        if (isEssayType(tipe)) {
+          const esMeta = essaysMap.get(row.question_id) || {};
+          const rawAns = row.jawaban_matching ? String(row.jawaban_matching).trim() : '';
+          studentAnswerText = rawAns || 'Tidak Dijawab';
+          kunciJawabanText = esMeta.kunci_jawaban || '-';
+          essayDetail = {
+            kunci_jawaban: esMeta.kunci_jawaban || '',
+            kata_kunci: esMeta.kata_kunci || '',
+            rubrik_penilaian: esMeta.rubrik_penilaian || '',
+            gambar_kunci: esMeta.gambar_kunci || ''
+          };
+        } else if (tipe === 'MJ') {
           const pairs = matchingsMap.get(row.question_id) || [];
           studentAnswerText = formatJawabanMatching(row.jawaban_matching, pairs);
           kunciJawabanText =
@@ -423,6 +553,14 @@ const hasilController = {
           kunciJawabanText = kunciList.length > 0 ? kunciList.join(', ') : '-';
         }
 
+        const isCorrectVal = isEssayType(tipe)
+          ? row.is_correct === null || row.is_correct === undefined
+            ? null
+            : Number(row.is_correct)
+          : Number(row.is_correct) === 1
+            ? 1
+            : 0;
+
         return {
           id: row.id,
           question_id: row.question_id,
@@ -431,13 +569,28 @@ const hasilController = {
           pertanyaan: row.pertanyaan || '-',
           student_answer: studentAnswerText,
           kunci_jawaban: kunciJawabanText,
-          is_correct: Number(row.is_correct) === 1 ? 1 : 0
+          essay_detail: essayDetail,
+          score,
+          bobot,
+          is_correct: isCorrectVal
         };
       });
 
+      const objektifList = formattedJawaban.filter((j) => !isEssayType(j.tipe_soal));
+      const essayList = formattedJawaban.filter((j) => isEssayType(j.tipe_soal));
+
       const totalSoal = formattedJawaban.length;
-      const totalBenar = formattedJawaban.filter((j) => j.is_correct === 1).length;
-      const totalSalah = Math.max(0, totalSoal - totalBenar);
+      const totalObjektif = objektifList.length;
+      const totalEssay = essayList.length;
+      const essayBelumDikoreksi = essayList.filter((j) => j.is_correct === null).length;
+      const totalBenar = objektifList.filter((j) => j.is_correct === 1).length;
+      const totalSalah = Math.max(0, totalObjektif - totalBenar);
+      const skorEssay = Number(
+        essayList.reduce((acc, j) => acc + Number(j.score || 0), 0).toFixed(2)
+      );
+      const bobotEssay = Number(
+        essayList.reduce((acc, j) => acc + Number(j.bobot || 0), 0).toFixed(2)
+      );
 
       res.json({
         success: true,
@@ -446,8 +599,13 @@ const hasilController = {
           kkm: Number(header.kkm) || 75,
           nilai_akhir: Number(header.nilai_akhir || 0),
           total_soal: totalSoal,
+          total_objektif: totalObjektif,
+          total_essay: totalEssay,
+          essay_belum_dikoreksi: essayBelumDikoreksi,
           total_benar: totalBenar,
           total_salah: totalSalah,
+          skor_essay: skorEssay,
+          bobot_essay: bobotEssay,
           jawaban: formattedJawaban
         }
       });
@@ -461,7 +619,406 @@ const hasilController = {
     }
   },
 
-  // 4. RESET UJIAN SISWA
+  // 4. AMBIL LEMBAR KOREKSI ESSAY PER MAPEL (1 Halaman Fokus untuk Guru)
+  getKoreksiEssayByExam: async (req, res) => {
+    const { exam_id } = req.params;
+    const role = req.user?.role || 'admin';
+    const userId = req.user?.id || req.user?.userId;
+
+    try {
+      let examQuery = `
+        SELECT 
+          e.id,
+          CONCAT('Ujian ', sub.nama_mapel) AS judul,
+          sub.nama_mapel AS mapel,
+          COALESCE(u.nama_lengkap, 'Admin') AS guru,
+          COALESCE(et.nama_ujian, '-') AS tipe_ujian,
+          CONCAT(ay.tahun_pelajaran, ' - Semester ', ay.semester) AS tahun_ajaran,
+          e.tanggal_ujian AS tanggal,
+          e.durasi
+        FROM exams e
+        LEFT JOIN subjects sub ON e.subject_id = sub.id
+        LEFT JOIN users_staff u ON e.guru_id = u.id
+        LEFT JOIN exam_types et ON e.exam_type_id = et.id
+        LEFT JOIN academic_years ay ON e.academic_year_id = ay.id
+        WHERE e.id = ?
+      `;
+      const examParams = [exam_id];
+
+      if (role !== 'admin' && role !== 'kepala_sekolah' && userId) {
+        examQuery += ` AND e.guru_id = ?`;
+        examParams.push(userId);
+      }
+
+      const [examRows] = await db.query(examQuery, examParams);
+
+      if (examRows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Paket ujian tidak ditemukan atau Anda tidak memiliki akses.'
+        });
+      }
+
+      const ujianInfo = examRows[0];
+
+      // Ambil seluruh soal bertipe ESSAY pada ujian ini beserta referensi kunci & rubrik
+      const [essayQuestionRows] = await db.query(
+        `
+        SELECT 
+          q.id AS question_id,
+          q.teks_soal,
+          q.bobot,
+          qe.kunci_jawaban,
+          qe.kata_kunci,
+          qe.rubrik_penilaian,
+          qe.gambar_kunci
+        FROM questions q
+        LEFT JOIN question_essays qe ON qe.question_id = q.id
+        WHERE q.exam_id = ? AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+        ORDER BY q.id ASC
+        `,
+        [exam_id]
+      );
+
+      const soalEssayList = essayQuestionRows.map((q, idx) => ({
+        question_id: q.question_id,
+        urutan_essay: idx + 1,
+        teks_soal: q.teks_soal || '-',
+        bobot: Number(q.bobot || 1),
+        kunci_jawaban: q.kunci_jawaban || '',
+        kata_kunci: q.kata_kunci || '',
+        rubrik_penilaian: q.rubrik_penilaian || '',
+        gambar_kunci: q.gambar_kunci || ''
+      }));
+
+      // Ambil seluruh siswa yang sudah menyelesaikan ujian ini
+      const [studentRows] = await db.query(
+        `
+        SELECT 
+          se.id AS student_exam_id,
+          se.siswa_id,
+          se.nilai_akhir,
+          se.waktu_selesai_pengerjaan,
+          s.nis,
+          s.nama,
+          c.nama_kelas AS kelas,
+          COALESCE(ks.kkm_value, 75) AS kkm
+        FROM student_exams se
+        JOIN exams ex ON se.exam_id = ex.id
+        JOIN users_siswa s ON se.siswa_id = s.id
+        LEFT JOIN classes c ON s.class_id = c.id
+        LEFT JOIN kkm_settings ks ON ks.grade_level = c.tingkat AND ks.academic_year_id = ex.academic_year_id
+        WHERE se.exam_id = ? AND se.status = 'Selesai'
+        ORDER BY c.nama_kelas ASC, s.nama ASC
+        `,
+        [exam_id]
+      );
+
+      if (studentRows.length === 0) {
+        return res.json({
+          success: true,
+          data: {
+            ujian: ujianInfo,
+            soal_essay: soalEssayList,
+            siswa: [],
+            statistik: {
+              total_siswa: 0,
+              total_soal_essay: soalEssayList.length,
+              sudah_dikoreksi: 0,
+              belum_dikoreksi: 0,
+              kelas_list: []
+            }
+          }
+        });
+      }
+
+      const seIds = studentRows.map((s) => s.student_exam_id);
+      const sePlaceholders = seIds.map(() => '?').join(',');
+
+      // Ambil semua jawaban siswa (objektif + esai) untuk kalkulasi skor objektif & total bobot
+      const [allAnswers] = await db.query(
+        `
+        SELECT 
+          sa.id AS answer_id,
+          sa.student_exam_id,
+          sa.question_id,
+          sa.nomor_urut,
+          sa.jawaban_matching,
+          sa.score,
+          sa.is_correct,
+          q.tipe_soal,
+          q.bobot
+        FROM student_answers sa
+        JOIN questions q ON sa.question_id = q.id
+        WHERE sa.student_exam_id IN (${sePlaceholders})
+        ORDER BY sa.nomor_urut ASC, sa.id ASC
+        `,
+        seIds
+      );
+
+      const answersByStudentExam = new Map();
+      allAnswers.forEach((ans) => {
+        const list = answersByStudentExam.get(ans.student_exam_id) || [];
+        list.push(ans);
+        answersByStudentExam.set(ans.student_exam_id, list);
+      });
+
+      const formattedStudents = studentRows.map((st) => {
+        const ansList = answersByStudentExam.get(st.student_exam_id) || [];
+        let skorObjektif = 0;
+        let bobotObjektif = 0;
+        let skorEssay = 0;
+        let bobotEssay = 0;
+        let totalBobot = 0;
+
+        const essayAnsMap = new Map();
+
+        ansList.forEach((a) => {
+          const bobot = Number(a.bobot || 1);
+          const score = Number(a.score || 0);
+          totalBobot += bobot;
+
+          if (isEssayType(a.tipe_soal)) {
+            skorEssay += score;
+            bobotEssay += bobot;
+            essayAnsMap.set(a.question_id, a);
+          } else {
+            skorObjektif += score;
+            bobotObjektif += bobot;
+          }
+        });
+
+        const jawabanEssay = soalEssayList.map((sq) => {
+          const found = essayAnsMap.get(sq.question_id);
+          if (!found) {
+            return {
+              answer_id: null,
+              question_id: sq.question_id,
+              urutan_essay: sq.urutan_essay,
+              nomor_urut: sq.urutan_essay,
+              jawaban_siswa: '',
+              score: 0,
+              bobot: sq.bobot,
+              is_correct: null,
+              is_graded: false
+            };
+          }
+
+          const isGraded = found.is_correct !== null && found.is_correct !== undefined;
+          return {
+            answer_id: found.answer_id,
+            question_id: found.question_id,
+            urutan_essay: sq.urutan_essay,
+            nomor_urut: found.nomor_urut || sq.urutan_essay,
+            jawaban_siswa: found.jawaban_matching ? String(found.jawaban_matching) : '',
+            score: Number(found.score || 0),
+            bobot: Number(found.bobot || sq.bobot || 1),
+            is_correct: isGraded ? Number(found.is_correct) : null,
+            is_graded: isGraded
+          };
+        });
+
+        const essayBelumDikoreksi = jawabanEssay.filter(
+          (je) => je.answer_id !== null && !je.is_graded
+        ).length;
+
+        return {
+          student_exam_id: st.student_exam_id,
+          siswa_id: st.siswa_id,
+          nis: st.nis || '-',
+          nama: st.nama,
+          kelas: st.kelas || '-',
+          kkm: Number(st.kkm || 75),
+          nilai_akhir: Number(st.nilai_akhir || 0),
+          waktu_selesai: st.waktu_selesai_pengerjaan,
+          skor_objektif: Number(skorObjektif.toFixed(2)),
+          bobot_objektif: Number(bobotObjektif.toFixed(2)),
+          skor_essay: Number(skorEssay.toFixed(2)),
+          bobot_essay: Number(bobotEssay.toFixed(2)),
+          total_bobot: Number(totalBobot.toFixed(2)),
+          essay_belum_dikoreksi: essayBelumDikoreksi,
+          is_fully_graded: essayBelumDikoreksi === 0,
+          jawaban_essay: jawabanEssay
+        };
+      });
+
+      const kelasList = [...new Set(formattedStudents.map((s) => s.kelas).filter(Boolean))].sort(
+        (a, b) => String(a).localeCompare(String(b), 'id', { numeric: true })
+      );
+
+      const sudahDikoreksi = formattedStudents.filter((s) => s.is_fully_graded).length;
+      const belumDikoreksi = formattedStudents.length - sudahDikoreksi;
+
+      res.json({
+        success: true,
+        data: {
+          ujian: ujianInfo,
+          soal_essay: soalEssayList,
+          siswa: formattedStudents,
+          statistik: {
+            total_siswa: formattedStudents.length,
+            total_soal_essay: soalEssayList.length,
+            sudah_dikoreksi: sudahDikoreksi,
+            belum_dikoreksi: belumDikoreksi,
+            kelas_list: kelasList
+          }
+        }
+      });
+    } catch (error) {
+      console.error('🔴 ERROR di getKoreksiEssayByExam:', error);
+      res.status(500).json({
+        success: false,
+        message: 'Gagal memuat lembar koreksi esai.',
+        error: error.message
+      });
+    }
+  },
+
+  // 5. SIMPAN SKOR KOREKSI ESSAY & HITUNG ULANG NILAI AKHIR SISWA
+  simpanSkorEssay: async (req, res) => {
+    const { exam_id } = req.params;
+    const { items } = req.body;
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'Data skor koreksi esai tidak boleh kosong.'
+      });
+    }
+
+    const connection = await db.getConnection();
+
+    try {
+      const answerIds = [
+        ...new Set(
+          items
+            .map((it) => Number(it.answer_id))
+            .filter((id) => Number.isInteger(id) && id > 0)
+        )
+      ];
+
+      if (answerIds.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'ID jawaban siswa tidak valid.'
+        });
+      }
+
+      const placeholders = answerIds.map(() => '?').join(',');
+      const [validAnswerRows] = await connection.query(
+        `
+        SELECT 
+          sa.id AS answer_id,
+          sa.student_exam_id,
+          q.bobot,
+          q.tipe_soal
+        FROM student_answers sa
+        JOIN student_exams se ON sa.student_exam_id = se.id
+        JOIN questions q ON sa.question_id = q.id
+        WHERE se.exam_id = ?
+          AND sa.id IN (${placeholders})
+          AND UPPER(q.tipe_soal) IN ('ESSAY', 'URAIAN')
+        `,
+        [exam_id, ...answerIds]
+      );
+
+      const answerMetaMap = new Map();
+      validAnswerRows.forEach((row) => {
+        answerMetaMap.set(Number(row.answer_id), {
+          student_exam_id: Number(row.student_exam_id),
+          bobot: Number(row.bobot || 1)
+        });
+      });
+
+      if (answerMetaMap.size === 0) {
+        return res.status(404).json({
+          success: false,
+          message: 'Tidak ditemukan butir jawaban esai yang sesuai pada ujian ini.'
+        });
+      }
+
+      await connection.beginTransaction();
+
+      const affectedStudentExamIds = new Set();
+
+      for (const item of items) {
+        const answerId = Number(item.answer_id);
+        const meta = answerMetaMap.get(answerId);
+        if (!meta) continue;
+
+        const maxBobot = meta.bobot;
+        const rawScore = Number(item.score);
+        const clampedScore = Number.isNaN(rawScore)
+          ? 0
+          : Number(Math.min(maxBobot, Math.max(0, rawScore)).toFixed(2));
+
+        // 1 = Skor Penuh, 2 = Skor Parsial, 0 = Skor 0 (Sudah Dikoreksi)
+        let isCorrectFlag = 0;
+        if (clampedScore >= maxBobot && maxBobot > 0) {
+          isCorrectFlag = 1;
+        } else if (clampedScore > 0) {
+          isCorrectFlag = 2;
+        }
+
+        await connection.query(
+          `UPDATE student_answers SET score = ?, is_correct = ? WHERE id = ?`,
+          [clampedScore, isCorrectFlag, answerId]
+        );
+
+        affectedStudentExamIds.add(meta.student_exam_id);
+      }
+
+      const updatedScores = {};
+
+      for (const seId of affectedStudentExamIds) {
+        const [sumRows] = await connection.query(
+          `
+          SELECT 
+            COALESCE(SUM(sa.score), 0) AS total_skor,
+            COALESCE(SUM(q.bobot), 0) AS total_bobot
+          FROM student_answers sa
+          JOIN questions q ON sa.question_id = q.id
+          WHERE sa.student_exam_id = ?
+          `,
+          [seId]
+        );
+
+        const totalSkor = Number(sumRows[0]?.total_skor || 0);
+        const totalBobot = Number(sumRows[0]?.total_bobot || 0);
+        const nilaiAkhir =
+          totalBobot > 0 ? Number(((totalSkor / totalBobot) * 100).toFixed(2)) : 0;
+
+        await connection.query(
+          `UPDATE student_exams SET nilai_akhir = ? WHERE id = ?`,
+          [nilaiAkhir, seId]
+        );
+
+        updatedScores[seId] = nilaiAkhir;
+      }
+
+      await connection.commit();
+
+      return res.json({
+        success: true,
+        message: `Berhasil menyimpan skor koreksi esai untuk ${affectedStudentExamIds.size} siswa.`,
+        data: {
+          updated_scores: updatedScores
+        }
+      });
+    } catch (error) {
+      if (connection && connection.rollback) await connection.rollback();
+      console.error('🔴 ERROR di simpanSkorEssay:', error);
+      return res.status(500).json({
+        success: false,
+        message: 'Terjadi kesalahan saat menyimpan skor koreksi esai.',
+        error: error.message
+      });
+    } finally {
+      if (connection) connection.release();
+    }
+  },
+
+  // 6. RESET UJIAN SISWA
   resetUjianSiswa: async (req, res) => {
     const { student_exam_id } = req.params;
 
@@ -480,7 +1037,7 @@ const hasilController = {
     }
   },
 
-  // 5. MONITORING KEHADIRAN PESERTA UJIAN (SUDAH SELESAI, BELUM SUBMIT, BELUM UJIAN)
+  // 7. MONITORING KEHADIRAN PESERTA UJIAN (SUDAH SELESAI, BELUM SUBMIT, BELUM UJIAN)
   getKehadiranUjian: async (req, res) => {
     const { exam_id } = req.params;
     const role = req.user?.role || 'admin';
@@ -591,7 +1148,7 @@ const hasilController = {
     }
   },
 
-  // 6. REKAP MATRIKS GLOBAL LINTAS MAPEL (MODEL REKAP PSAS UNTUK PANITIA & REMEDIAL)
+  // 8. REKAP MATRIKS GLOBAL LINTAS MAPEL (MODEL REKAP PSAS UNTUK PANITIA & REMEDIAL)
   getRekapMatriksGlobal: async (req, res) => {
     const { academic_year_id, exam_type_id, tipe_ujian, class_id } = req.query;
     const role = req.user?.role || 'admin';
